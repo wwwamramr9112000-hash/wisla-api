@@ -492,6 +492,109 @@ route('POST', '/api/conversations/:id/messages', async (req, env, params) => {
   return json({ message: messageJson(row) }, 201);
 });
 
+route('GET', '/api/ice', async (req, env) => {
+  await currentUser(req, env);
+  const servers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+  const turnUrls = (env.TURN_URLS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (turnUrls.length && env.TURN_USERNAME && env.TURN_CREDENTIAL) {
+    servers.push({ urls: turnUrls, username: env.TURN_USERNAME, credential: env.TURN_CREDENTIAL });
+  }
+  return json({ iceServers: servers, turn: turnUrls.length > 0 });
+});
+
+/* ------------------------------------------------------- calls (phase 2) */
+async function callById(env, id) {
+  return await env.DB.prepare('SELECT * FROM calls WHERE id = ?').bind(id).first();
+}
+function callJson(row, meId) {
+  return { id: row.id, kind: row.kind, status: row.status, role: row.a_id === meId ? 'caller' : 'callee', peerId: row.a_id === meId ? row.b_id : row.a_id, updatedAt: row.updated_at };
+}
+async function callParticipant(env, id, meId) {
+  const row = await callById(env, id);
+  if (!row) fail(404, 'not_found', 'المكالمة مش موجودة');
+  if (row.a_id !== meId && row.b_id !== meId) fail(403, 'forbidden', 'مش طرف في المكالمة دي');
+  return row;
+}
+
+route('POST', '/api/calls/invite', async (req, env) => {
+  const me = await currentUser(req, env);
+  const body = await readJson(req);
+  const peerId = cleanText(body.peerId, 80, 'peerId');
+  if (peerId === me.id) fail(400, 'invalid', 'مش ممكن تكلم نفسك');
+  const peer = await env.DB.prepare('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL').bind(peerId).first();
+  if (!peer) fail(404, 'not_found', 'المستخدم مش موجود');
+  const blocked = await env.DB.prepare('SELECT 1 AS x FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)').bind(me.id, peerId, peerId, me.id).first();
+  if (blocked) fail(403, 'blocked', 'مش ممكن تكلم المستخدم ده');
+  const id = uid();
+  const now = nowIso();
+  await env.DB.prepare('INSERT INTO calls (id, kind, a_id, b_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, 'invite', me.id, peerId, 'ringing', now, now).run();
+  return json({ call: { id, kind: 'invite', status: 'ringing', role: 'caller', peerId, updatedAt: now } }, 201);
+});
+
+route('POST', '/api/calls/random', async (req, env) => {
+  const me = await currentUser(req, env);
+  rateLimit('random:' + me.id, 30, 60000);
+  const waiting = await env.DB.prepare("SELECT * FROM calls WHERE kind = 'random' AND status = 'waiting' AND a_id != ? ORDER BY created_at ASC LIMIT 1").bind(me.id).first();
+  const now = nowIso();
+  if (waiting) {
+    await env.DB.prepare("UPDATE calls SET b_id = ?, status = 'active', updated_at = ? WHERE id = ?").bind(me.id, now, waiting.id).run();
+    const row = await callById(env, waiting.id);
+    return json({ call: callJson(row, me.id), matched: true });
+  }
+  const id = uid();
+  await env.DB.prepare('INSERT INTO calls (id, kind, a_id, b_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, 'random', me.id, null, 'waiting', now, now).run();
+  return json({ call: { id, kind: 'random', status: 'waiting', role: 'caller', peerId: null, updatedAt: now }, matched: false }, 201);
+});
+
+route('GET', '/api/calls/:id', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const row = await callParticipant(env, params.id, me.id);
+  const url = new URL(req.url);
+  const after = url.searchParams.get('after') || '';
+  const res = after
+    ? await env.DB.prepare('SELECT * FROM call_signals WHERE call_id = ? AND created_at > ? ORDER BY created_at ASC LIMIT 100').bind(params.id, after).all()
+    : await env.DB.prepare('SELECT * FROM call_signals WHERE call_id = ? ORDER BY created_at ASC LIMIT 100').bind(params.id).all();
+  const signals = (res.results || []).map((r) => ({ id: r.id, from: r.from_id, kind: r.kind, payload: r.payload, createdAt: r.created_at }));
+  return json({ call: callJson(row, me.id), signals });
+});
+
+route('POST', '/api/calls/:id/signals', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const row = await callParticipant(env, params.id, me.id);
+  if (row.status === 'ended') fail(409, 'ended', 'المكالمة خلصت');
+  const body = await readJson(req);
+  const kind = ['offer', 'answer', 'ice', 'hangup'].includes(body.kind) ? body.kind : null;
+  if (!kind) fail(400, 'invalid', 'نوع الإشارة غير صحيح');
+  const payload = typeof body.payload === 'string' ? body.payload.slice(0, 20000) : JSON.stringify(body.payload || {}).slice(0, 20000);
+  const id = uid();
+  const now = nowIso();
+  await env.DB.prepare('INSERT INTO call_signals (id, call_id, from_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, params.id, me.id, kind, payload, now).run();
+  if (kind === 'hangup') {
+    await env.DB.prepare("UPDATE calls SET status = 'ended', updated_at = ? WHERE id = ?").bind(now, params.id).run();
+  }
+  return json({ signal: { id, from: me.id, kind, payload, createdAt: now } }, 201);
+});
+
+route('POST', '/api/calls/:id/answer', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const row = await callParticipant(env, params.id, me.id);
+  const body = await readJson(req);
+  const accept = body.accept === true;
+  const now = nowIso();
+  const status = accept ? 'active' : 'declined';
+  await env.DB.prepare('UPDATE calls SET status = ?, updated_at = ? WHERE id = ?').bind(status, now, params.id).run();
+  const fresh = await callById(env, params.id);
+  return json({ call: callJson(fresh, me.id) });
+});
+
+route('POST', '/api/calls/:id/end', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  await callParticipant(env, params.id, me.id);
+  const now = nowIso();
+  await env.DB.prepare("UPDATE calls SET status = 'ended', updated_at = ? WHERE id = ?").bind(now, params.id).run();
+  return json({ ended: true });
+});
+
 route('GET', '/api/rooms', async (req, env) => {
   await currentUser(req, env);
   return json({ rooms: [], phase: 3, note: 'الغرف والبث المباشر في المرحلة ٣' });
