@@ -10,4 +10,4 @@ services:
       - key: WISLA_JWT_SECRET
         generateValue: true
       - key: NODE_VERSION
-        value: "22.20.0"
+        value: "22"
