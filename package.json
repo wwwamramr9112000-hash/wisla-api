@@ -1,0 +1,13 @@
+{
+  "name": "wisla-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Wisla (وصلة) backend - Phase 1: accounts, profiles, discovery, follows, 1:1 chat with media",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --experimental-sqlite src/server.js",
+    "dev": "node --experimental-sqlite --watch src/server.js",
+    "seed": "node --experimental-sqlite src/seed.js"
+  },
+  "engines": { "node": ">=22.5.0" }
+}

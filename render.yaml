@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: wisla-api
+    runtime: node
+    plan: free
+    buildCommand: "node --version"
+    startCommand: "node --experimental-sqlite src/server.js"
+    healthCheckPath: /healthz
+    envVars:
+      - key: WISLA_JWT_SECRET
+        generateValue: true
+      - key: NODE_VERSION
+        value: "22.20.0"
