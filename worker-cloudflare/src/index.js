@@ -238,6 +238,40 @@ route('POST', '/api/auth/login', async (req, env) => {
   return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])) });
 });
 
+route('POST', '/api/auth/google', async (req, env) => {
+  rateLimit('google:' + (req.headers.get('CF-Connecting-IP') || 'x'), 20, 600000);
+  const body = await readJson(req);
+  const idToken = typeof body.idToken === 'string' ? body.idToken : '';
+  if (!idToken) fail(400, 'invalid', 'التوكن مطلوب');
+  const birthYear = Number(body.birthYear);
+  const thisYear = new Date().getFullYear();
+  const res = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken));
+  if (!res.ok) fail(401, 'bad_google_token', 'توكن جوجل غير صالح');
+  const info = await res.json();
+  const allowed = (env.GOOGLE_CLIENT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!allowed.length) fail(500, 'misconfigured', 'إعداد جوجل مش مكتمل على السيرفر');
+  if (!allowed.includes(info.aud)) fail(401, 'bad_audience', 'التوكن مش صادر للتطبيق ده');
+  if (info.iss !== 'accounts.google.com' && info.iss !== 'https://accounts.google.com') fail(401, 'bad_issuer', 'مصدر التوكن غير صالح');
+  if (String(info.email_verified) !== 'true') fail(403, 'email_unverified', 'إيميل جوجل غير موثّق');
+  const email = String(info.email || '').toLowerCase();
+  if (!EMAIL_RE.test(email)) fail(400, 'invalid_email', 'الإيميل غير صالح');
+  let row = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
+  if (!row) {
+    if (!Number.isInteger(birthYear) || birthYear < thisYear - 100 || birthYear > thisYear) fail(400, 'birth_year_required', 'اكتب سنة الميلاد الأول');
+    if (thisYear - birthYear < 18) fail(403, 'underage', 'التطبيق لسن ١٨ سنة أو أكثر');
+    const id = uid();
+    const name = String(info.name || info.given_name || 'مستخدم').trim().slice(0, 40) || 'مستخدم';
+    const fakePass = uid() + uid();
+    const { salt, hash } = await hashPassword(fakePass);
+    await env.DB.prepare('INSERT INTO users (id, email, name, bio, birth_year, language, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, email, name, '', birthYear, 'ar', salt, hash, nowIso()).run();
+    row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+  } else if (row.deleted_at) {
+    fail(403, 'deleted', 'الحساب ده اتحذف');
+  }
+  return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])), created: !row.birth_year });
+});
+
 route('GET', '/api/me', async (req, env) => {
   const me = await currentUser(req, env);
   return json({ user: await publicUser(env, me, me.id, await interestsFor(env, [me.id])), privacy: { showInterests: !!me.show_interests, allowMessagesFrom: me.allow_messages_from }, email: me.email });
