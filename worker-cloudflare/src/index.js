@@ -157,6 +157,7 @@ async function currentUser(req, env) {
   if (!claims) fail(401, 'unauthorized', 'لازم تسجّل دخول تاني');
   const row = await env.DB.prepare('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL').bind(claims.uid).first();
   if (!row) fail(401, 'unauthorized', 'الحساب مش موجود');
+  if (row.blocked_admin) fail(403, 'banned', 'الحساب موقوف من الإشراف');
   return row;
 }
 
@@ -166,6 +167,75 @@ function sniff(buf) {
   if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return { mime: 'image/png', kind: 'image' };
   if (buf.length > 12 && dec.decode(buf.slice(0, 4)) === 'RIFF' && dec.decode(buf.slice(8, 12)) === 'WEBP') return { mime: 'image/webp', kind: 'image' };
   return null;
+}
+
+/* --------------------------------------------------------------------- push */
+let fcmCache = { token: '', exp: 0 };
+function pemToBytes(pem) {
+  const b64 = String(pem).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  return b64urlToBytes(b64.replace(/\+/g, '-').replace(/\//g, '_'));
+}
+async function fcmAccessToken(env) {
+  const raw = env.FCM_SERVICE_ACCOUNT;
+  if (!raw) return null;
+  if (fcmCache.token && fcmCache.exp > Date.now() + 60000) return fcmCache.token;
+  let sa;
+  try { sa = JSON.parse(raw); } catch { return null; }
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const claims = b64url(enc.encode(JSON.stringify({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now,
+    exp: now + 3600,
+  })));
+  const key = await crypto.subtle.importKey('pkcs8', pemToBytes(sa.private_key), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(header + '.' + claims));
+  const assertion = header + '.' + claims + '.' + b64url(sig);
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + encodeURIComponent(assertion),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) return null;
+  fcmCache = { token: data.access_token, exp: Date.now() + (Number(data.expires_in) || 3600) * 1000 };
+  return fcmCache.token;
+}
+
+/** يبعت إشعار FCM لكل أجهزة المستخدمين المذكورين. مايكسرش الطلب لو فشل. */
+async function sendPush(env, userIds, msg) {
+  try {
+    const ids = [...new Set((userIds || []).filter(Boolean))];
+    if (!ids.length || !env.FCM_SERVICE_ACCOUNT) return { sent: 0, reason: 'not_configured' };
+    let project = '';
+    try { project = JSON.parse(env.FCM_SERVICE_ACCOUNT).project_id || ''; } catch { return { sent: 0, reason: 'bad_config' }; }
+    if (!project) return { sent: 0, reason: 'bad_config' };
+    const token = await fcmAccessToken(env);
+    if (!token) return { sent: 0, reason: 'no_access_token' };
+    const marks = ids.map(() => '?').join(',');
+    const rows = (await env.DB.prepare('SELECT token FROM push_tokens WHERE user_id IN (' + marks + ')').bind(...ids).all()).results || [];
+    if (!rows.length) return { sent: 0, reason: 'no_devices' };
+    const data = {};
+    for (const [k, v] of Object.entries(msg.data || {})) data[k] = String(v);
+    let sent = 0;
+    await Promise.all(rows.map(async (r) => {
+      try {
+        const res = await fetch('https://fcm.googleapis.com/v1/projects/' + project + '/messages:send', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: { token: r.token, notification: { title: msg.title, body: msg.body }, data, android: { priority: 'high' } } }),
+        });
+        if (res.ok) { sent++; return; }
+        const err = await res.text().catch(() => '');
+        if (res.status === 404 || err.includes('UNREGISTERED') || err.includes('INVALID_ARGUMENT')) {
+          await env.DB.prepare('DELETE FROM push_tokens WHERE token = ?').bind(r.token).run();
+        }
+      } catch { /* ignore single device */ }
+    }));
+    return { sent, devices: rows.length };
+  } catch { return { sent: 0, reason: 'error' }; }
 }
 
 /* ------------------------------------------------------------------ router */
@@ -346,12 +416,13 @@ route('GET', '/api/users/:id', async (req, env, params) => {
   return json({ user: await publicUser(env, row, me.id, await interestsFor(env, [row.id])) });
 });
 
-route('POST', '/api/users/:id/follow', async (req, env, params) => {
+route('POST', '/api/users/:id/follow', async (req, env, params, ctx) => {
   const me = await currentUser(req, env);
   if (params.id === me.id) fail(400, 'invalid', 'مش ممكن تتابع نفسك');
   const target = await env.DB.prepare('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL').bind(params.id).first();
   if (!target) fail(404, 'not_found', 'المستخدم مش موجود');
   await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)').bind(me.id, params.id, nowIso()).run();
+  ctx.waitUntil(sendPush(env, [params.id], { title: 'وصلة', body: me.name + ' بدأ يتابعك', data: { type: 'follow', userId: me.id } }));
   return json({ following: true });
 });
 
@@ -359,6 +430,33 @@ route('DELETE', '/api/users/:id/follow', async (req, env, params) => {
   const me = await currentUser(req, env);
   await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').bind(me.id, params.id).run();
   return json({ following: false });
+});
+
+route('POST', '/api/push/register', async (req, env) => {
+  const me = await currentUser(req, env);
+  const body = await readJson(req);
+  const token = typeof body.token === 'string' ? body.token.trim().slice(0, 4096) : '';
+  if (token.length < 20) fail(400, 'invalid', 'توكن الإشعارات ناقص');
+  await env.DB.prepare('INSERT OR REPLACE INTO push_tokens (token, user_id, platform, updated_at) VALUES (?, ?, ?, ?)')
+    .bind(token, me.id, body.platform === 'ios' ? 'ios' : 'android', nowIso()).run();
+  return json({ registered: true });
+});
+
+route('DELETE', '/api/push/register', async (req, env) => {
+  const me = await currentUser(req, env);
+  const body = await readJson(req).catch(() => ({}));
+  if (body && typeof body.token === 'string' && body.token) {
+    await env.DB.prepare('DELETE FROM push_tokens WHERE token = ? AND user_id = ?').bind(body.token, me.id).run();
+  } else {
+    await env.DB.prepare('DELETE FROM push_tokens WHERE user_id = ?').bind(me.id).run();
+  }
+  return json({ registered: false });
+});
+
+route('POST', '/api/push/test', async (req, env) => {
+  const me = await currentUser(req, env);
+  const result = await sendPush(env, [me.id], { title: 'وصلة', body: 'الإشعارات شغالة ✅', data: { type: 'test' } });
+  return json({ result });
 });
 
 route('GET', '/api/me/following', async (req, env) => {
@@ -470,10 +568,14 @@ route('GET', '/api/conversations/:id/messages', async (req, env, params) => {
   return json({ messages: (res.results || []).slice().reverse().map(messageJson) });
 });
 
-route('POST', '/api/conversations/:id/messages', async (req, env, params) => {
+route('POST', '/api/conversations/:id/messages', async (req, env, params, ctx) => {
   const me = await currentUser(req, env);
   if (!(await memberOf(env, params.id, me.id))) fail(403, 'forbidden', 'مش عضو في المحادثة دي');
   rateLimit('msg:' + me.id, 120, 60000);
+  const peerBlocked = await env.DB.prepare(
+    'SELECT 1 AS x FROM conversation_members m JOIN blocks b ON (b.blocker_id = ? AND b.blocked_id = m.user_id) OR (b.blocker_id = m.user_id AND b.blocked_id = ?) WHERE m.conversation_id = ? LIMIT 1'
+  ).bind(me.id, me.id, params.id).first();
+  if (peerBlocked) fail(403, 'blocked', 'مش ممكن تبعت رسالة في المحادثة دي');
   const body = await readJson(req);
   const text = typeof body.text === 'string' ? cleanText(body.text, 2000, 'text') : '';
   const mediaId = typeof body.mediaId === 'string' ? body.mediaId : null;
@@ -489,6 +591,14 @@ route('POST', '/api/conversations/:id/messages', async (req, env, params) => {
     env.DB.prepare('UPDATE conversations SET last_message_at = ? WHERE id = ?').bind(createdAt, params.id),
   ]);
   const row = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
+  const peers = (await env.DB.prepare('SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?').bind(params.id, me.id).all()).results || [];
+  if (peers.length) {
+    ctx.waitUntil(sendPush(env, peers.map((p) => p.user_id), {
+      title: me.name,
+      body: text ? text.slice(0, 140) : '📷 بعتلك صورة',
+      data: { type: 'message', conversationId: params.id },
+    }));
+  }
   return json({ message: messageJson(row) }, 201);
 });
 
@@ -516,7 +626,7 @@ async function callParticipant(env, id, meId) {
   return row;
 }
 
-route('POST', '/api/calls/invite', async (req, env) => {
+route('POST', '/api/calls/invite', async (req, env, params, ctx) => {
   const me = await currentUser(req, env);
   const body = await readJson(req);
   const peerId = cleanText(body.peerId, 80, 'peerId');
@@ -528,6 +638,7 @@ route('POST', '/api/calls/invite', async (req, env) => {
   const id = uid();
   const now = nowIso();
   await env.DB.prepare('INSERT INTO calls (id, kind, a_id, b_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, 'invite', me.id, peerId, 'ringing', now, now).run();
+  ctx.waitUntil(sendPush(env, [peerId], { title: 'مكالمة فيديو من ' + me.name, body: 'اضغط للرد', data: { type: 'call', callId: id } }));
   return json({ call: { id, kind: 'invite', status: 'ringing', role: 'caller', peerId, updatedAt: now } }, 201);
 });
 
@@ -624,9 +735,179 @@ route('POST', '/delete-account', async (req, env) => {
   return html(DELETE_PAGE('تم حذف الحساب وكل البيانات المرتبطة بيه.'));
 });
 
+
+/* -------------------------------------------------------------------- admin */
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function keyOk(env, key) {
+  const expected = env.ADMIN_KEY || '';
+  if (!expected || typeof key !== 'string') return false;
+  if (key.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= key.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+
+const ADMIN_STYLE = `body{font-family:system-ui,'Segoe UI',sans-serif;background:#0f1115;color:#e8eaed;margin:0;padding:24px;direction:rtl}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 10px;color:#c8d0da}
+table{width:100%;border-collapse:collapse;font-size:13px;background:#151922;border-radius:12px;overflow:hidden}
+th,td{padding:9px 10px;text-align:right;border-bottom:1px solid #232a36;vertical-align:top}
+th{background:#1b2130;font-weight:600;color:#9fb0c4}
+tr:last-child td{border-bottom:0}
+.muted{color:#8a94a3;font-size:12px}
+form{display:inline}button{font:inherit;font-size:12px;padding:5px 9px;border-radius:8px;border:1px solid #2c3442;background:#1d2534;color:#e8eaed;cursor:pointer;margin:1px}
+button.danger{background:#3a1417;border-color:#5c1f24;color:#ff9ba0}
+button.ok{background:#122a1c;border-color:#1f4a31;color:#8fe0ab}
+input{padding:9px 11px;border-radius:9px;border:1px solid #2c3442;background:#151922;color:#fff;font:inherit}
+a{color:#7cc4ff}code{background:#1b2130;padding:1px 5px;border-radius:5px;font-size:12px}
+.badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#1b2130;font-size:11px;color:#9fb0c4}`;
+
+function adminPage(env, key, rows, stats, note) {
+  const list = rows.map((r) => {
+    const canDelete = r.target_type === 'message';
+    return `<tr>
+<td class="muted">${esc(r.created_at.slice(0, 16).replace('T', ' '))}</td>
+<td>${esc(r.reporter_name || r.reporter_id)}</td>
+<td><span class="badge">${r.target_type === 'message' ? 'رسالة' : 'مستخدم'}</span></td>
+<td><code>${esc(r.target_id)}</code></td>
+<td>${esc(r.reason)}<div class="muted">${esc(r.details)}</div></td>
+<td>
+${canDelete ? `<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="delete_message"><input type="hidden" name="target" value="${esc(r.target_id)}"><input type="hidden" name="report" value="${esc(r.id)}"><button class="danger">احذف الرسالة</button></form>` : ''}
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="block_user"><input type="hidden" name="target" value="${esc(r.target_owner || r.target_id)}"><input type="hidden" name="report" value="${esc(r.id)}"><button class="danger">احظر صاحب البلاغ</button></form>
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="resolve"><input type="hidden" name="report" value="${esc(r.id)}"><button class="ok">تم الحل</button></form>
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="dismiss"><input type="hidden" name="report" value="${esc(r.id)}"><button>رفض البلاغ</button></form>
+</td></tr>`;
+  }).join('');
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>إشراف وصلة</title><style>${ADMIN_STYLE}</style></head>
+<body><h1>لوحة إشراف وصلة</h1>
+<div class="muted">مستخدمين: ${stats.users} · رسايل: ${stats.messages} · بلاغات مفتوحة: ${stats.open} · محظورين: ${stats.blocks}</div>
+${note ? `<p><strong>${esc(note)}</strong></p>` : ''}
+<h2>البلاغات المفتوحة</h2>
+${rows.length ? `<table><thead><tr><th>التاريخ</th><th>المُبلِّغ</th><th>النوع</th><th>الهدف</th><th>السبب</th><th>إجراء</th></tr></thead><tbody>${list}</tbody></table>` : '<p class="muted">مفيش بلاغات مفتوحة.</p>'}
+<h2>حظر مستخدم بالـID</h2>
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="block_user">
+<input name="target" placeholder="user id" required> <button class="danger">احظر</button></form>
+<h2>رفع الحظر</h2>
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="unblock_user">
+<input name="target" placeholder="user id" required> <button class="ok">ارفع الحظر</button></form>
+<p class="muted">الحظر بيمنع المراسلة والمكالمات والظهور في الاكتشاف. <a href="/admin?key=${encodeURIComponent(key)}">تحديث</a></p>
+</body></html>`;
+}
+
+async function adminData(env) {
+  const rows = (await env.DB.prepare(
+    `SELECT r.*, u.name AS reporter_name,
+       CASE WHEN r.target_type = 'message' THEN (SELECT m.sender_id FROM messages m WHERE m.id = r.target_id) ELSE r.target_id END AS target_owner
+     FROM reports r LEFT JOIN users u ON u.id = r.reporter_id
+     WHERE r.status = 'open' ORDER BY r.created_at DESC LIMIT 100`
+  ).all()).results || [];
+  const one = async (sql) => ((await env.DB.prepare(sql).first()) || {}).c || 0;
+  const stats = {
+    users: await one('SELECT COUNT(*) AS c FROM users WHERE deleted_at IS NULL'),
+    messages: await one('SELECT COUNT(*) AS c FROM messages'),
+    open: await one("SELECT COUNT(*) AS c FROM reports WHERE status = 'open'"),
+    blocks: await one('SELECT COUNT(*) AS c FROM blocks'),
+  };
+  return { rows, stats };
+}
+
+function adminCookie(req) {
+  const raw = req.headers.get('Cookie') || '';
+  const m = raw.match(/(?:^|;\s*)admin=([^;]+)/);
+  return m ? m[1] : '';
+}
+
+async function adminAllowed(req, env) {
+  const url = new URL(req.url);
+  const key = url.searchParams.get('key') || '';
+  if (env.ADMIN_KEY && keyOk(env, key)) return { ok: true, via: 'key' };
+  const claims = await verifyToken(env.WISLA_JWT_SECRET, adminCookie(req));
+  if (claims && typeof claims.uid === 'string' && claims.uid.startsWith('admin:')) return { ok: true, via: 'cookie' };
+  return { ok: false };
+}
+
+const LOGIN_PAGE = (env) => {
+  const clientId = (env.GOOGLE_CLIENT_IDS || '').split(',')[0].trim();
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>إشراف وصلة</title><style>${ADMIN_STYLE}</style>
+<script src="https://accounts.google.com/gsi/client" async></script></head>
+<body><h1>لوحة إشراف وصلة</h1>
+<p class="muted">ادخل بحساب Google المالك (${esc(env.ADMIN_EMAIL || 'www.amramr9112000@gmail.com')}).</p>
+<div id="gbtn"></div>
+<p id="msg" class="muted"></p>
+<script>
+window.onload = function () {
+  if (!window.google || !google.accounts) { document.getElementById('msg').textContent = 'مكتبة جوجل مش اتحملت، حدّث الصفحة.'; return; }
+  google.accounts.id.initialize({ client_id: '${esc(clientId)}', callback: async function (res) {
+    const r = await fetch('/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ credential: res.credential }) });
+    if (r.ok) { location.href = '/admin'; } else { document.getElementById('msg').textContent = 'الحساب ده مش مسموح له.'; }
+  }});
+  google.accounts.id.renderButton(document.getElementById('gbtn'), { theme: 'filled_black', size: 'large', text: 'signin_with', locale: 'ar' });
+};
+</script></body></html>`;
+};
+
+route('GET', '/admin', async (req, env) => {
+  const gate = await adminAllowed(req, env);
+  if (!gate.ok) return html(LOGIN_PAGE(env), 401);
+  const key = new URL(req.url).searchParams.get('key') || '';
+  const { rows, stats } = await adminData(env);
+  return html(adminPage(env, key, rows, stats, ''));
+});
+
+route('POST', '/admin/login', async (req, env) => {
+  const body = await readJson(req).catch(() => ({}));
+  const credential = typeof body.credential === 'string' ? body.credential : '';
+  if (!credential) fail(400, 'invalid', 'التوكن ناقص');
+  const info = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(credential)).then((r) => r.json()).catch(() => null);
+  const allowed = String(env.ADMIN_EMAIL || 'www.amramr9112000@gmail.com').toLowerCase();
+  if (!info || !info.email || String(info.email).toLowerCase() !== allowed) return json({ error: 'forbidden', message: 'الحساب مش مسموح' }, 403);
+  const token = await issueToken(env.WISLA_JWT_SECRET, 'admin:' + info.email);
+  return new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Set-Cookie': 'admin=' + token + '; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200',
+    },
+  });
+});
+
+route('POST', '/admin/action', async (req, env) => {
+  const form = new URLSearchParams(await req.text());
+  const key = form.get('key') || '';
+  const gate = await adminAllowed(req, env);
+  if (!gate.ok && !keyOk(env, key)) return html('<p>مش مسموح.</p>', 401);
+  const action = form.get('action') || '';
+  const target = (form.get('target') || '').trim();
+  const report = (form.get('report') || '').trim();
+  let note = '';
+  if (action === 'delete_message' && target) {
+    await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(target).run();
+    note = 'اتحذفت الرسالة.';
+  } else if (action === 'block_user' && target) {
+    await env.DB.prepare('UPDATE users SET blocked_admin = 1 WHERE id = ?').bind(target).run();
+    note = 'اتحظر المستخدم.';
+  } else if (action === 'unblock_user' && target) {
+    await env.DB.prepare('UPDATE users SET blocked_admin = 0 WHERE id = ?').bind(target).run();
+    note = 'اترجع الحساب.';
+  } else if (action === 'resolve' && report) {
+    await env.DB.prepare("UPDATE reports SET status = 'resolved' WHERE id = ?").bind(report).run();
+    note = 'البلاغ اتقفل.';
+  } else if (action === 'dismiss' && report) {
+    await env.DB.prepare("UPDATE reports SET status = 'dismissed' WHERE id = ?").bind(report).run();
+    note = 'البلاغ اترفض.';
+  }
+  if (report && (action === 'delete_message' || action === 'block_user')) {
+    await env.DB.prepare("UPDATE reports SET status = 'resolved' WHERE id = ?").bind(report).run();
+  }
+  const { rows, stats } = await adminData(env);
+  return html(adminPage(env, key, rows, stats, note));
+});
+
 /* --------------------------------------------------------------- entrypoint */
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS' } });
@@ -634,7 +915,7 @@ export default {
     const matched = matchRoute(request.method, url.pathname);
     if (!matched) return json({ error: 'not_found', message: 'المسار مش موجود' }, 404);
     try {
-      return await matched.handler(request, env, matched.params);
+      return await matched.handler(request, env, matched.params, ctx);
     } catch (err) {
       if (err instanceof HttpError) return json({ error: err.code, message: err.message }, err.status);
       return json({ error: 'server_error', message: 'حصل خطأ في السيرفر' }, 500);
