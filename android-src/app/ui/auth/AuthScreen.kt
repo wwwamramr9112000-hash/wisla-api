@@ -56,7 +56,22 @@ fun AuthScreen(vm: SessionViewModel) {
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var birthYear by remember { mutableStateOf("") }
+    var birthDate by remember { mutableStateOf("") }
+    fun isoFromDob(input: String): String {
+        val digits = input.filter { it.isDigit() }
+        if (digits.length != 8) return ""
+        return digits.substring(4, 8) + "-" + digits.substring(2, 4) + "-" + digits.substring(0, 2)
+    }
+    fun prettyDob(input: String): String {
+        val digits = input.filter { it.isDigit() }.take(8)
+        val sb = StringBuilder()
+        for ((i, c) in digits.withIndex()) {
+            if (i == 2 || i == 4) sb.append('/')
+            sb.append(c)
+        }
+        return sb.toString()
+    }
+    val birthYear = isoFromDob(birthDate).take(4).toIntOrNull() ?: 0
     var interests by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf(AppGraph.session.baseUrl) }
     var showServer by remember { mutableStateOf(false) }
@@ -90,7 +105,7 @@ fun AuthScreen(vm: SessionViewModel) {
                 if (idToken.isNullOrBlank()) {
                     vm.showError("جوجل رجّع رد من نوع غير متوقع (" + credential.type + ")")
                 } else {
-                    vm.loginWithGoogle(idToken, birthYear.toIntOrNull())
+                    vm.loginWithGoogle(idToken, birthYear.takeIf { it > 0 })
                 }
             } catch (e: GetCredentialCancellationException) {
                 vm.showError("إنت لغيت اختيار حساب جوجل.")
@@ -153,9 +168,9 @@ fun AuthScreen(vm: SessionViewModel) {
         )
         if (isRegister) {
             OutlinedTextField(
-                value = birthYear,
-                onValueChange = { birthYear = it.filter { c -> c.isDigit() }.take(4) },
-                label = { Text("سنة الميلاد (مثال 2000)") },
+                value = birthDate,
+                onValueChange = { birthDate = prettyDob(it) },
+                label = { Text("تاريخ الميلاد — يوم/شهر/سنة (مثال 01/05/1998)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
@@ -176,12 +191,12 @@ fun AuthScreen(vm: SessionViewModel) {
         PrimaryButton(
             text = if (isRegister) "إنشاء الحساب" else "دخول",
             loading = vm.busy,
-            enabled = email.isNotBlank() && password.length >= 8 && (!isRegister || (name.isNotBlank() && birthYear.length == 4)),
+            enabled = email.isNotBlank() && password.length >= 8 && (!isRegister || (name.isNotBlank() && isoFromDob(birthDate).isNotBlank())),
             onClick = {
                 AppGraph.session.baseUrl = serverUrl
                 if (isRegister) {
                     val list = interests.split(",", "،").map { it.trim() }.filter { it.isNotBlank() }
-                    vm.register(name, email, password, birthYear.toIntOrNull() ?: 0, list)
+                    vm.register(name, email, password, birthYear, list, isoFromDob(birthDate))
                 } else {
                     vm.login(email, password)
                 }

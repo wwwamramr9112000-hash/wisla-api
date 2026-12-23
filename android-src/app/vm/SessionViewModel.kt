@@ -109,13 +109,13 @@ class SessionViewModel(
         }
     }
 
-    fun register(name: String, email: String, password: String, birthYear: Int, interests: List<String>) {
+    fun register(name: String, email: String, password: String, birthYear: Int, interests: List<String>, birthDate: String = "") {
         if (busy) return
         busy = true
         error = null
         viewModelScope.launch {
             try {
-                me = api.register(name.trim(), email.trim(), password, birthYear, interests)
+                me = api.register(name.trim(), email.trim(), password, birthYear, interests, birthDate)
             } catch (e: ApiException) {
                 error = e.message
             } catch (e: Exception) {
