@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -120,6 +121,8 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
     val micOn by vm.micOn.collectAsState()
     val handOn by vm.handOn.collectAsState()
     val notice by vm.notice.collectAsState()
+    val coins by vm.coins.collectAsState()
+    val gifts by vm.gifts.collectAsState()
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
@@ -203,6 +206,28 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = if (handOn) Teal else SurfaceHigh)
             ) { Text(if (handOn) "رفعت إيدك" else "ارفع إيدك", color = if (handOn) Color(0xFF06231E) else TextMain, fontSize = 13.sp) }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("💰 " + coins + " عملة", color = TextMain, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(10.dp))
+            if (coins <= 0) TextButton(onClick = { vm.claimDaily() }) { Text("خد مكافأة اليوم", color = Teal, fontSize = 12.sp) }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            items(gifts, key = { it.id }) { g ->
+                Column(
+                    Modifier.background(SurfaceHigh, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+                        .clickable {
+                            val target = seated.firstOrNull { it.id != myId }?.id ?: seated.firstOrNull()?.id ?: ""
+                            vm.sendGift(target, g.id)
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(g.e, fontSize = 18.sp)
+                    Text(g.p.toString(), color = TextMuted, fontSize = 10.sp)
+                }
+            }
         }
 
         if (iAmHost) {

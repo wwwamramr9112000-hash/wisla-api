@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 
 data class RoomPeer(val id: String, val name: String, val mic: Boolean, val seat: Int, val vip: Int)
 data class RoomLine(val key: Long, val from: String, val text: String)
+data class Gift(val id: String, val e: String, val n: String, val p: Int)
 
 /**
  * حالة الغرفة الصوتية على الموبايل — نفس بروتوكول الويب (WebSocket على Worker الغرف).
@@ -49,6 +50,12 @@ class RoomsViewModel(
 
     private val _handOn = MutableStateFlow(false)
     val handOn: StateFlow<Boolean> = _handOn
+
+    private val _coins = MutableStateFlow(0)
+    val coins: StateFlow<Int> = _coins
+
+    private val _gifts = MutableStateFlow<List<Gift>>(emptyList())
+    val gifts: StateFlow<List<Gift>> = _gifts
 
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
@@ -134,6 +141,23 @@ class RoomsViewModel(
     fun invitePeer(id: String) = send(JSONObject().put("t", "invite").put("to", id))
     fun lockRoom(on: Boolean) = send(JSONObject().put("t", "lock").put("on", on))
 
+    fun loadCoins() {
+        viewModelScope.launch { _coins.value = runCatching { api.coins(owner) }.getOrDefault(0) }
+    }
+
+    fun claimDaily() {
+        viewModelScope.launch {
+            runCatching { api.claimDaily(owner) }
+                .onSuccess { _coins.value = runCatching { api.coins(owner) }.getOrDefault(_coins.value); _notice.value = "خدت مكافأة اليوم 🎁" }
+                .onFailure { _notice.value = it.message ?: "مش قادر أخد المكافأة دلوقتي." }
+        }
+    }
+
+    fun sendGift(toId: String, giftId: String) {
+        if (toId.isBlank()) { _notice.value = "اختار حد على المايك الأول."; return }
+        send(JSONObject().put("t", "gift").put("to", toId).put("gift", giftId).put("owner", owner))
+    }
+
     fun clearNotice() { _notice.value = null }
 
     private fun send(obj: JSONObject) {
@@ -155,6 +179,16 @@ class RoomsViewModel(
                     list.add(RoomPeer(p.optString("id"), p.optString("name"), p.optBoolean("mic"), -1, p.optInt("vip")))
                 }
                 _peers.value = list
+                val gArr = m.optJSONArray("gifts")
+                if (gArr != null) {
+                    val gl = ArrayList<Gift>()
+                    for (i in 0 until gArr.length()) {
+                        val g = gArr.optJSONObject(i) ?: continue
+                        gl.add(Gift(g.optString("id"), g.optString("e"), g.optString("n"), g.optInt("p")))
+                    }
+                    _gifts.value = gl
+                }
+                loadCoins()
             }
             "peer-join" -> {
                 val p = m.optJSONObject("peer") ?: return
@@ -176,6 +210,12 @@ class RoomsViewModel(
                 val seat = m.optInt("seat", -1)
                 _peers.value = _peers.value.map { if (it.id == id) it.copy(mic = on, seat = seat) else it }
                 if (id == _myId.value) _micOn.value = on
+            }
+            "gift" -> {
+                counter += 1
+                val line = RoomLine(counter, "هدية", (m.optString("gift")) + " من " + m.optString("fromName") + " لـ " + m.optString("giftName"))
+                _lines.value = (_lines.value + line).takeLast(200)
+                loadCoins()
             }
             "force-mute" -> {
                 _micOn.value = false
