@@ -33,6 +33,7 @@ export class Room {
     this.state = state;
     this.env = env;
     this.conns = new Map();
+    this.pk = null;
   }
 
   async fetch(request) {
@@ -67,6 +68,24 @@ export class Room {
       let mic = 0;
       for (const c of this.conns.values()) if (c.mic) mic++;
       return json({ peers: this.conns.size, mic });
+    }
+
+    if (url.pathname === '/pk_invite' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const seconds = Math.min(600, Math.max(30, Number(b.seconds) || 180));
+      this.pk = { a: String(b.from || ''), aName: String(b.fromName || 'الغرفة التانية').slice(0, 24), b: this.state.id.toString(), bName: (await this.state.storage.get('title')) || 'غرفتنا', aScore: 0, bScore: 0, endsAt: Date.now() + seconds * 1000 };
+      this.broadcast({ t: 'pk', pk: this.pk });
+      return json({ ok: true });
+    }
+
+    if (url.pathname === '/pk_score' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      if (!this.pk) return json({ ok: false });
+      const pts = Math.max(0, Number(b.points) || 0);
+      if (String(b.from) === this.pk.a) this.pk.aScore += pts;
+      else if (String(b.from) === this.pk.b) this.pk.bScore += pts;
+      this.broadcast({ t: 'pk', pk: this.pk });
+      return json({ ok: true });
     }
 
     if (url.pathname === '/ws') return this.handleSocket(request, url);
@@ -114,7 +133,7 @@ export class Room {
     const mods = (await this.state.storage.get('mods')) || [];
     const lockedSeats = (await this.state.storage.get('lockedSeats')) || [];
     const giftTotal = (await this.state.storage.get('giftTotal')) || 0;
-    send(server, { t: 'welcome', you: id, title, peers, micSeats: MAX_MIC, micUsed: micCount, ice: STUN, hostId, locked, mods, lockedSeats, giftTotal, gifts: GIFTS });
+    send(server, { t: 'welcome', pk: this.pk, you: id, title, peers, micSeats: MAX_MIC, micUsed: micCount, ice: STUN, hostId, locked, mods, lockedSeats, giftTotal, gifts: GIFTS });
     this.broadcast({ t: 'peer-join', peer: { id, name, mic: false, vip, owner } }, server);
 
     server.addEventListener('message', async (ev) => {
@@ -222,6 +241,30 @@ export class Room {
         const giftTotal = ((await this.state.storage.get('giftTotal')) || 0) + 1;
         await this.state.storage.put('giftTotal', giftTotal);
         this.broadcast({ t: 'gift', from: me.id, fromName: me.name, to, gift, giftId: item.id, giftName: item.n, price, giftTotal });
+        if (this.pk && Date.now() < this.pk.endsAt) {
+          const myId = this.state.id.toString();
+          if (this.pk.a === myId) this.pk.aScore += price;
+          else if (this.pk.b === myId) this.pk.bScore += price;
+          this.broadcast({ t: 'pk', pk: this.pk });
+          const opp = (this.pk.a === myId) ? this.pk.b : this.pk.a;
+          try {
+            await this.env.ROOM.get(this.env.ROOM.idFromName('room:' + opp)).fetch('https://do/pk_score', { method: 'POST', body: JSON.stringify({ from: myId, points: price }) });
+          } catch (e) {}
+        }
+      } else if (msg.t === 'pk_start') {
+        const hostId = await this.state.storage.get('hostId');
+        if (me.id !== hostId) return;
+        const opp = String(msg.opp || '').slice(0, 40);
+        if (!opp) return;
+        const myId = this.state.id.toString();
+        if (opp === myId) return;
+        const seconds = Math.min(600, Math.max(30, Number(msg.seconds) || 180));
+        const myTitle = (await this.state.storage.get('title')) || 'غرفة';
+        this.pk = { a: myId, aName: myTitle, b: opp, bName: String(msg.oppName || 'الغرفة التانية').slice(0, 24), aScore: 0, bScore: 0, endsAt: Date.now() + seconds * 1000 };
+        this.broadcast({ t: 'pk', pk: this.pk });
+        try {
+          await this.env.ROOM.get(this.env.ROOM.idFromName('room:' + opp)).fetch('https://do/pk_invite', { method: 'POST', body: JSON.stringify({ from: myId, fromName: myTitle, seconds }) });
+        } catch (e) {}
       } else if (msg.t === 'report') {
         await this.env.DB.prepare('INSERT INTO reports (id, reporter_id, target_type, target_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .bind(crypto.randomUUID(), me.id, 'room_user', String(msg.target || ''), String(msg.reason || 'room').slice(0, 40), String(msg.name || '').slice(0, 60), new Date().toISOString());
@@ -558,6 +601,10 @@ input{width:100%;padding:12px;border-radius:11px;border:1px solid #2a3444;backgr
 .giftbtn{background:#101724;border:1px solid var(--line);border-radius:12px;padding:8px 4px;color:var(--text);display:flex;flex-direction:column;align-items:center;gap:2px}
 .giftbtn .ge{font-size:22px}
 .giftbtn .gp{font-size:10.5px;color:var(--muted)}
+.pkbar{display:flex;align-items:center;justify-content:space-between;gap:8px;background:linear-gradient(90deg,#1b2333,#2a1b33);border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:8px 0;font-size:12.5px}
+.pkbar .s{font-weight:800;font-size:15px}
+.pkbar .vs{color:#ff5d73;font-weight:800}
+.pkbar .tm{font-size:11px;color:var(--muted)}
 .vstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:10px 0}
 .vtile{position:relative;background:#0f141d;border:1px solid var(--line);border-radius:12px;overflow:hidden;aspect-ratio:4/3}
 .vtile video{width:100%;height:100%;object-fit:cover;background:#000}
@@ -600,11 +647,13 @@ audio{display:none}
       <button class="tb" id="notifBtn" onclick="showNotifs()">🔔 0</button>
     </div>
     <div class="host" id="hostPanel"></div>
+    <div class="pkbar" id="pkbar" style="display:none"></div>
     <div class="vstrip" id="vstrip"></div>
     <div class="grid" id="seats"></div>
     <div class="controls">
       <button class="btn micoff" id="micBtn" onclick="toggleMic()">🎤 شغّل المايك</button>
       <button class="btn micoff" id="camBtn" onclick="toggleVideo()">📹 شغّل الكاميرا</button>
+      <button class="btn micoff" id="pkBtn" onclick="pickOpponent()">⚔️ ابدأ PK</button>
     </div>
     <div class="notice" id="notice">لسه محدش شغّل المايك. اضغط «شغّل المايك» عشان تتكلم.</div>
   </div>
@@ -624,6 +673,7 @@ let localStream=null, micOn=false, iceServers=[{urls:['stun:stun.l.google.com:19
 let hands=new Set(), hostId=null, locked=false, coins=0, blocked=new Set();
 let gifts=[], giftTotal=0, mods=[], lockedSeats=[], mySeat=null;
 let videoOn=false, videoStream=null;
+let pk=null, pkTimer=null;
 let owner = localStorage.getItem('wisla_owner');
 if(!owner){ owner = 'o'+Math.random().toString(36).slice(2,10); localStorage.setItem('wisla_owner', owner); }
 
@@ -679,7 +729,9 @@ function closeSocket(){ if(ws){ try{ws.close()}catch(e){} ws=null; } }
 
 function onMsg(ev){
   const m = JSON.parse(ev.data);
+  if(m.t==='pk'){ pk = m.pk; renderPk(); return; }
   if(m.t==='welcome'){
+    pk = m.pk || null; renderPk();
     myId=m.you; iceServers=m.ice||iceServers;
     $('roomTitle').textContent=m.title;
     peers.clear(); pcs.clear();
@@ -833,6 +885,47 @@ async function onSignal(from, data){
   } else if(data.kind==='ice'){
     const pc=pcs.get(from); if(pc) { try{ await pc.addIceCandidate(new RTCIceCandidate(data.candidate)); }catch(e){} }
   }
+}
+
+function renderPk(){
+  const bar = $('pkbar');
+  if(!pk){ bar.style.display='none'; bar.innerHTML=''; return; }
+  bar.style.display='flex';
+  const left = pk.aScore||0, right = pk.bScore||0;
+  const leftWin = left>right, rightWin = right>left;
+  bar.innerHTML = '<div><div class="s">'+left+'</div><div style="font-size:10.5px;color:var(--muted)">'+esc(pk.aName||'')+'</div></div>'
+    + '<div style="text-align:center"><div class="vs">PK</div><div class="tm" id="pktm"></div></div>'
+    + '<div style="text-align:left"><div class="s">'+right+'</div><div style="font-size:10.5px;color:var(--muted)">'+esc(pk.bName||'')+'</div></div>';
+  if(pkTimer) clearInterval(pkTimer);
+  const tick = function(){
+    const el = document.getElementById('pktm'); if(!el) return;
+    const left2 = Math.max(0, Math.round((pk.endsAt - Date.now())/1000));
+    el.textContent = left2>0 ? (Math.floor(left2/60)+':'+String(left2%60).padStart(2,'0')) : 'خلص الوقت';
+    if(left2<=0){ clearInterval(pkTimer); pkTimer=null; }
+  };
+  tick(); pkTimer = setInterval(tick, 1000);
+}
+
+async function pickOpponent(){
+  let rooms=[];
+  try{ const r = await fetch('/api/rooms'); const d = await r.json(); rooms = (d.rooms||[]).filter(function(x){ return x.id !== roomId; }); }catch(e){}
+  if(!rooms.length){ $('notice').textContent='مفيش غرف تانية مفتوحة دلوقتي.'; return; }
+  const box = document.createElement('div');
+  box.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:99;display:flex;align-items:center;justify-content:center;padding:18px';
+  let inner = '<div style="background:#141a25;border:1px solid #222b3a;border-radius:14px;padding:14px;max-width:340px;width:100%;max-height:70vh;overflow:auto"><div style="font-weight:700;margin-bottom:8px">اختار غرفة للـPK</div>';
+  rooms.forEach(function(r){
+    inner += '<button data-id="'+esc(r.id)+'" data-title="'+esc(r.title||'')+'" style="display:block;width:100%;text-align:right;margin-bottom:6px;padding:10px;border-radius:10px;border:1px solid #222b3a;background:#0f141d;color:#e9edf4;font:inherit">'+esc(r.title||r.id)+' — '+(r.peers||0)+' مشارك</button>';
+  });
+  inner += '<button id="pkcancel" style="width:100%;margin-top:6px;padding:10px;border-radius:10px;border:0;background:#222b3a;color:#e9edf4;font:inherit">إلغاء</button></div>';
+  box.innerHTML = inner;
+  document.body.appendChild(box);
+  box.querySelector('#pkcancel').onclick = function(){ box.remove(); };
+  box.querySelectorAll('button[data-id]').forEach(function(b){
+    b.onclick = function(){
+      ws.send(JSON.stringify({t:'pk_start', opp:b.getAttribute('data-id'), oppName:b.getAttribute('data-title'), seconds:180}));
+      box.remove();
+    };
+  });
 }
 
 function addVideoTile(id, stream){
