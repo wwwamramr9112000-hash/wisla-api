@@ -2,7 +2,10 @@ package com.wisla.app.vm
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.wisla.app.AppGraph
 import com.wisla.app.data.RoomInfo
+import com.wisla.app.rooms.RoomMesh
+import org.json.JSONArray
 import com.wisla.app.data.RoomsApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +19,7 @@ import java.util.concurrent.TimeUnit
 
 data class RoomPeer(val id: String, val name: String, val mic: Boolean, val seat: Int, val vip: Int)
 data class RoomLine(val key: Long, val from: String, val text: String)
+data class PkState(val aName: String, val bName: String, val aScore: Int, val bScore: Int, val endsAt: Long)
 data class Gift(val id: String, val e: String, val n: String, val p: Int)
 
 /**
@@ -56,6 +60,20 @@ class RoomsViewModel(
 
     private val _gifts = MutableStateFlow<List<Gift>>(emptyList())
     val gifts: StateFlow<List<Gift>> = _gifts
+
+    private val _pk = MutableStateFlow<PkState?>(null)
+    val pk: StateFlow<PkState?> = _pk
+
+    private val _videoOn = MutableStateFlow(false)
+    val videoOn: StateFlow<Boolean> = _videoOn
+
+    private val _videoPeers = MutableStateFlow<List<String>>(emptyList())
+    val videoPeers: StateFlow<List<String>> = _videoPeers
+
+    private val _meshRef = MutableStateFlow<RoomMesh?>(null)
+    val meshRef: StateFlow<RoomMesh?> = _meshRef
+
+    private var iceJson: JSONArray? = null
 
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
@@ -107,6 +125,11 @@ class RoomsViewModel(
     }
 
     fun leave() {
+        _meshRef.value?.stop()
+        _meshRef.value = null
+        _videoOn.value = false
+        _videoPeers.value = emptyList()
+        _pk.value = null
         runCatching { ws?.close(1000, "bye") }
         ws = null
         _room.value = null
@@ -158,6 +181,44 @@ class RoomsViewModel(
         send(JSONObject().put("t", "gift").put("to", toId).put("gift", giftId).put("owner", owner))
     }
 
+    fun startPk(oppId: String, oppName: String) {
+        if (oppId.isBlank()) return
+        send(JSONObject().put("t", "pk_start").put("opp", oppId).put("oppName", oppName).put("seconds", 180))
+    }
+
+    private fun applyPk(o: JSONObject?) {
+        if (o == null || o == JSONObject.NULL) { _pk.value = null; return }
+        _pk.value = PkState(
+            aName = o.optString("aName").ifBlank { "غرفة" },
+            bName = o.optString("bName").ifBlank { "الغرفة التانية" },
+            aScore = o.optInt("aScore"),
+            bScore = o.optInt("bScore"),
+            endsAt = o.optLong("endsAt")
+        )
+    }
+
+    fun toggleVideo() {
+        if (_videoOn.value) {
+            _meshRef.value?.stop()
+            _meshRef.value = null
+            _videoOn.value = false
+            _videoPeers.value = emptyList()
+            return
+        }
+        val m = RoomMesh(
+            context = AppGraph.appContext,
+            sendSignal = { to, data -> send(JSONObject().put("t", "signal").put("to", to).put("data", data)) },
+            onRemoteTrack = { peerId ->
+                if (!_videoPeers.value.contains(peerId)) _videoPeers.value = _videoPeers.value + peerId
+            }
+        )
+        m.start(iceJson)
+        _meshRef.value = m
+        _videoOn.value = true
+        for (p in _peers.value) if (p.id != _myId.value) m.offerTo(p.id)
+        _notice.value = "الكاميرا شغالة — لحد ٤ كاميرات في الغرفة."
+    }
+
     fun clearNotice() { _notice.value = null }
 
     private fun send(obj: JSONObject) {
@@ -179,6 +240,8 @@ class RoomsViewModel(
                     list.add(RoomPeer(p.optString("id"), p.optString("name"), p.optBoolean("mic"), -1, p.optInt("vip")))
                 }
                 _peers.value = list
+                iceJson = m.optJSONArray("ice")
+                applyPk(m.optJSONObject("pk"))
                 val gArr = m.optJSONArray("gifts")
                 if (gArr != null) {
                     val gl = ArrayList<Gift>()
@@ -194,10 +257,18 @@ class RoomsViewModel(
                 val p = m.optJSONObject("peer") ?: return
                 val peer = RoomPeer(p.optString("id"), p.optString("name"), false, -1, p.optInt("vip"))
                 if (_peers.value.none { it.id == peer.id }) _peers.value = _peers.value + peer
+                if (_videoOn.value) _meshRef.value?.offerTo(peer.id)
             }
             "peer-leave" -> {
                 val id = m.optString("id")
                 _peers.value = _peers.value.filter { it.id != id }
+                _meshRef.value?.closePeer(id)
+                _videoPeers.value = _videoPeers.value.filter { it != id }
+            }
+            "signal" -> {
+                val from = m.optString("from")
+                val data = m.optJSONObject("data")
+                if (from.isNotBlank() && data != null) _meshRef.value?.onSignal(from, data)
             }
             "chat" -> {
                 counter += 1
@@ -211,6 +282,7 @@ class RoomsViewModel(
                 _peers.value = _peers.value.map { if (it.id == id) it.copy(mic = on, seat = seat) else it }
                 if (id == _myId.value) _micOn.value = on
             }
+            "pk" -> applyPk(m.optJSONObject("pk"))
             "gift" -> {
                 counter += 1
                 val line = RoomLine(counter, "هدية", (m.optString("gift")) + " من " + m.optString("fromName") + " لـ " + m.optString("giftName"))

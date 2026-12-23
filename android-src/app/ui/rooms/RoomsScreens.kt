@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,7 +38,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import org.webrtc.SurfaceViewRenderer
 import androidx.compose.ui.unit.sp
 import com.wisla.app.ui.theme.Danger
 import com.wisla.app.ui.theme.Surface
@@ -122,6 +126,16 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
     val handOn by vm.handOn.collectAsState()
     val notice by vm.notice.collectAsState()
     val coins by vm.coins.collectAsState()
+    val videoOn by vm.videoOn.collectAsState()
+    val videoPeers by vm.videoPeers.collectAsState()
+    val mesh by vm.meshRef.collectAsState()
+    val pk by vm.pk.collectAsState()
+    val rooms by vm.rooms.collectAsState()
+    var pickingOpp by remember { mutableStateOf(false) }
+    var tick by remember { mutableStateOf(0L) }
+    LaunchedEffect(pk) {
+        while (pk != null) { tick = System.currentTimeMillis(); delay(1000) }
+    }
     val gifts by vm.gifts.collectAsState()
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -140,6 +154,66 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
                 Text(peers.size.toString() + " في الغرفة · " + seated.size + " على المايك", color = TextMuted, fontSize = 12.sp)
             }
             TextButton(onClick = { vm.leave(); onBack() }) { Text("خروج", color = Danger, fontWeight = FontWeight.Bold) }
+        }
+
+    if (pickingOpp) {
+        AlertDialog(
+            onDismissRequest = { pickingOpp = false },
+            title = { Text("اختار غرفة للـPK") },
+            text = {
+                Column {
+                    val others = rooms.filter { it.id != vm.room.value?.id }
+                    if (others.isEmpty()) Text("مفيش غرف تانية مفتوحة دلوقتي.", color = TextMuted, fontSize = 13.sp)
+                    others.take(6).forEach { r ->
+                        Text(
+                            r.title + " — " + r.peers + " مشارك",
+                            color = TextMain,
+                            fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                vm.startPk(r.id, r.title)
+                                pickingOpp = false
+                            }.padding(vertical = 8.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickingOpp = false }) { Text("إلغاء") } }
+        )
+    }
+
+        pk?.let { p ->
+            val left = ((p.endsAt - tick) / 1000).coerceAtLeast(0)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    .background(SurfaceHigh, RoundedCornerShape(12.dp)).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(p.aScore.toString(), color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(p.aName, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("PK", color = Danger, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (left > 0) (left / 60).toString() + ":" + (left % 60).toString().padStart(2, '0') else "خلص الوقت",
+                        color = TextMuted, fontSize = 11.sp
+                    )
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                    Text(p.bScore.toString(), color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(p.bName, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        if (videoOn) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                item { VideoTile(mesh, "me", "إنت") }
+                items(videoPeers, key = { it }) { pid ->
+                    val nm = peers.firstOrNull { it.id == pid }?.name ?: "مشارك"
+                    VideoTile(mesh, pid, nm)
+                }
+            }
         }
 
         // مقاعد المايك
@@ -201,6 +275,13 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
             ) { Text(if (micOn) "اقفل المايك" else "شغّل المايك", color = if (micOn) Color(0xFF06231E) else TextMain, fontSize = 13.sp) }
 
             Button(
+                onClick = { vm.toggleVideo() },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = if (videoOn) Teal else SurfaceHigh)
+            ) { Text(if (videoOn) "اقفل الكاميرا" else "الكاميرا", color = if (videoOn) Color(0xFF06231E) else TextMain, fontSize = 13.sp) }
+
+            Button(
                 onClick = { vm.toggleHand() },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(12.dp),
@@ -230,6 +311,10 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
             }
         }
 
+        if (iAmHost && pk == null) {
+            TextButton(onClick = { vm.refresh(); pickingOpp = true }) { Text("⚔️ ابدأ PK مع غرفة تانية", color = Teal, fontSize = 12.sp) }
+        }
+
         if (iAmHost) {
             Spacer(Modifier.height(6.dp))
             Text("أدوات المضيف — اضغط على أي حد في المقاعد", color = TextMuted, fontSize = 11.sp)
@@ -244,5 +329,24 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun VideoTile(mesh: com.wisla.app.rooms.RoomMesh?, peerId: String, label: String) {
+    Box(
+        Modifier.size(120.dp, 90.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0F141D)),
+        contentAlignment = Alignment.BottomStart
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).also { view ->
+                    if (peerId == "me") mesh?.attachLocal(view) else mesh?.attachRemote(peerId, view)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        Text(label, color = TextMain, fontSize = 10.sp, modifier = Modifier.padding(4.dp))
     }
 }
