@@ -295,7 +295,7 @@ route('POST', '/api/auth/register', async (req, env, params, ctx) => {
     await env.DB.prepare('INSERT OR IGNORE INTO interests (user_id, interest) VALUES (?, ?)').bind(id, interest).run();
   }
   const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
-  return json({ token: await issueToken(env.WISLA_JWT_SECRET, id), user: await publicUser(env, row, id, await interestsFor(env, [id])) }, 201);
+  return json({ token: await issueToken(env.WISLA_JWT_SECRET, id), user: await publicUser(env, row, id, await interestsFor(env, [id])), consentAccepted: !!row.terms_accepted_at }, 201);
 });
 
 route('POST', '/api/auth/login', async (req, env) => {
@@ -305,7 +305,7 @@ route('POST', '/api/auth/login', async (req, env) => {
   const password = typeof body.password === 'string' ? body.password : '';
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND deleted_at IS NULL').bind(email).first();
   if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) fail(401, 'bad_credentials', 'الإيميل أو الباسورد غلط');
-  return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])) });
+  return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])), consentAccepted: !!row.terms_accepted_at });
 });
 
 route('POST', '/api/auth/google', async (req, env) => {
@@ -339,12 +339,19 @@ route('POST', '/api/auth/google', async (req, env) => {
   } else if (row.deleted_at) {
     fail(403, 'deleted', 'الحساب ده اتحذف');
   }
-  return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])), created: !row.birth_year });
+  return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])), created: !row.birth_year, consentAccepted: !!row.terms_accepted_at });
+});
+
+route('POST', '/api/me/consent', async (req, env) => {
+  const me = await currentUser(req, env);
+  const now = nowIso();
+  await env.DB.prepare('UPDATE users SET terms_accepted_at = ? WHERE id = ?').bind(now, me.id).run();
+  return json({ consentAccepted: true, acceptedAt: now });
 });
 
 route('GET', '/api/me', async (req, env) => {
   const me = await currentUser(req, env);
-  return json({ user: await publicUser(env, me, me.id, await interestsFor(env, [me.id])), privacy: { showInterests: !!me.show_interests, allowMessagesFrom: me.allow_messages_from }, email: me.email });
+  return json({ user: await publicUser(env, me, me.id, await interestsFor(env, [me.id])), privacy: { showInterests: !!me.show_interests, allowMessagesFrom: me.allow_messages_from }, email: me.email, consentAccepted: !!me.terms_accepted_at });
 });
 
 route('PATCH', '/api/me', async (req, env) => {
@@ -645,7 +652,12 @@ route('POST', '/api/calls/invite', async (req, env, params, ctx) => {
 route('POST', '/api/calls/random', async (req, env) => {
   const me = await currentUser(req, env);
   rateLimit('random:' + me.id, 30, 60000);
-  const waiting = await env.DB.prepare("SELECT * FROM calls WHERE kind = 'random' AND status = 'waiting' AND a_id != ? ORDER BY created_at ASC LIMIT 1").bind(me.id).first();
+  const waiting = await env.DB.prepare(
+    `SELECT c.* FROM calls c
+     WHERE c.kind = 'random' AND c.status = 'waiting' AND c.a_id != ?
+       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = c.a_id AND b.blocked_id = ?) OR (b.blocker_id = ? AND b.blocked_id = c.a_id))
+     ORDER BY c.created_at ASC LIMIT 1`
+  ).bind(me.id, me.id, me.id).first();
   const now = nowIso();
   if (waiting) {
     await env.DB.prepare("UPDATE calls SET b_id = ?, status = 'active', updated_at = ? WHERE id = ?").bind(me.id, now, waiting.id).run();
