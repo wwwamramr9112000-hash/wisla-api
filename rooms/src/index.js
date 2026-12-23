@@ -410,7 +410,7 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-appl
 </div>
 <div class="bar">
   <a href="/"><span style="font-size:19px">🏠</span>الغرف</a>
-  <a href="#" onclick="alert('الرسايل جاية في التحديث اللي بعده');return false"><span style="font-size:19px">💬</span>الرسايل</a>
+  <a href="/messages"><span style="font-size:19px">💬</span>الرسايل</a>
   <a class="cam" href="/" title="اعمل غرفة">📹</a>
   <a href="/leaderboard"><span style="font-size:19px">🏆</span>الترتيب</a>
   <a class="on" href="/u"><span style="font-size:19px">👤</span>حسابي</a>
