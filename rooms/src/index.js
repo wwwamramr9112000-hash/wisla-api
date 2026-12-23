@@ -145,6 +145,10 @@ export class Room {
       if (!me) return;
 
       if (msg.t === 'chat') {
+        const nowC = Date.now();
+        me.chatTimes = (me.chatTimes || []).filter(function (t) { return nowC - t < 10000; });
+        if (me.chatTimes.length >= 12) { send(server, { t: 'error', message: 'بتبعت بسرعة كبيرة — استنى ثانية.' }); return; }
+        me.chatTimes.push(nowC);
         const text = String(msg.text || '').slice(0, 500).trim();
         if (text) this.broadcast({ t: 'chat', from: me.id, name: me.name, text, ts: Date.now() });
       } else if (msg.t === 'mic') {
@@ -216,6 +220,11 @@ export class Room {
         await this.state.storage.put('locked', !!msg.on);
         this.broadcast({ t: 'locked', on: !!msg.on });
       } else if (msg.t === 'gift') {
+        const nowMs = Date.now();
+        me.giftTimes = (me.giftTimes || []).filter(function (t) { return nowMs - t < 60000; });
+        if (me.giftTimes.length >= 20) { send(server, { t: 'error', message: 'بعثت هدايا كتير — استنى دقيقة وجرب تاني.' }); return; }
+        if (me.lastGift && nowMs - me.lastGift < 700) { send(server, { t: 'error', message: 'استنى لحظة صغيرة بين الهدايا.' }); return; }
+        me.lastGift = nowMs; me.giftTimes.push(nowMs);
         const to = String(msg.to || '');
         const item = GIFTS.find((g) => g.id === String(msg.gift || 'rose')) || GIFTS[0];
         const gift = item.e;
@@ -364,6 +373,9 @@ header a{color:var(--muted);text-decoration:none;font-size:18px}
 .chat{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px;max-width:560px;width:100%;margin:0 auto}
 .msg{max-width:78%;padding:9px 12px;border-radius:14px;font-size:13.5px;line-height:1.6;background:#1a2230;align-self:flex-start}
 .msg.me{background:linear-gradient(135deg,var(--accent),var(--accent2));align-self:flex-end;color:#fff}
+.bar{position:fixed;inset-inline:0;bottom:0;background:#0f141d;border-top:1px solid var(--line);display:flex;justify-content:space-around;align-items:center;padding:8px 6px;max-width:560px;margin:0 auto;z-index:5}
+.bar a{color:var(--muted);text-decoration:none;font-size:10.5px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.bar a.on{color:var(--text)}
 .composer{display:flex;gap:8px;padding:10px 16px 16px;border-top:1px solid var(--line);max-width:560px;width:100%;margin:0 auto}
 input{flex:1;padding:12px;border-radius:12px;border:1px solid #2a3444;background:#0f141d;color:var(--text);font:inherit}
 button{padding:0 18px;border:0;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font:inherit;font-weight:700}
@@ -416,7 +428,13 @@ if(peer){
   fetch('/api/profile?owner='+encodeURIComponent(peer)).then(function(r){return r.json();}).then(function(d){ document.getElementById('title').textContent = (d.profile||{}).name || 'محادثة'; });
   loadThread(); setInterval(loadThread, 4000);
 } else { loadList(); setInterval(loadList, 6000); }
-</script></body></html>`;
+</script><div class="bar">
+  <a href="/"><span style="font-size:19px">🏠</span>الغرف</a>
+  <a class="on" href="/messages"><span style="font-size:19px">💬</span>الرسايل</a>
+  <a href="/leaderboard"><span style="font-size:19px">🏆</span>الترتيب</a>
+  <a href="/u"><span style="font-size:19px">👤</span>حسابي</a>
+</div>
+</body></html>`;
 
 const PROFILE_PAGE = String.raw`<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -663,7 +681,8 @@ input{width:100%;padding:12px;border-radius:11px;border:1px solid #2a3444;backgr
 @keyframes fly{0%{transform:translateY(0) scale(.7);opacity:0}20%{opacity:1}100%{transform:translateY(-320px) scale(1.3);opacity:0}}
 .hostrow{background:#151d2b;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .hostrow button{background:#22303f;border:1px solid var(--line);color:var(--text);padding:5px 9px;border-radius:8px;font-size:11.5px}
-.hidden{display:none}
+.hidden{display:none!important}
+#room:not(.hidden){display:flex;flex-direction:column;flex:1;min-height:0}
 .notice{background:#1b2430;border:1px solid #26324a;border-radius:10px;padding:10px 12px;font-size:12.5px;color:#c8d4e6;margin:10px 16px}
 audio{display:none}
 </style></head><body>
@@ -680,7 +699,7 @@ audio{display:none}
   <div id="rooms"></div>
 </div>
 
-<div id="room" class="hidden" style="display:flex;flex-direction:column;flex:1;min-height:0">
+<div id="room" class="hidden">
   <div class="wrap" style="padding-bottom:0">
     <div class="room" style="margin-bottom:6px">
       <div><b id="roomTitle">غرفة</b><div class="meta" id="roomMeta"></div></div>
@@ -1186,6 +1205,15 @@ setInterval(()=>{ if(!roomId) loadRooms(); }, 5000);
 
 export default {
   async fetch(request, env) {
+    try {
+      return await handleRequest(request, env);
+    } catch (e) {
+      return json({ error: 'حصل خطأ مؤقت، جرّب تاني بعد لحظة.' }, 500);
+    }
+  },
+};
+
+async function handleRequest(request, env) {
     const url = new URL(request.url);
 
     if (url.pathname === '/ws') {
@@ -1207,10 +1235,12 @@ export default {
         try {
           const info = await env.ROOM.get(env.ROOM.idFromName('room:' + r.id)).fetch('https://do/info');
           const i = await info.json();
-          return { id: r.id, title: r.title, peers: i.peers || 0, mic: i.mic || 0 };
-        } catch (e) { return { id: r.id, title: r.title, peers: 0, mic: 0 }; }
+          return { id: r.id, title: r.title, peers: i.peers || 0, mic: i.mic || 0, createdAt: r.createdAt || 0 };
+        } catch (e) { return { id: r.id, title: r.title, peers: 0, mic: 0, createdAt: r.createdAt || 0 }; }
       }));
-      return json({ rooms: enriched });
+      const now = Date.now();
+      const live = enriched.filter(function (r) { return (r.peers || 0) > 0 || (now - (r.createdAt || 0)) < 60000; });
+      return json({ rooms: live });
     }
 
     if (url.pathname === '/api/rooms' && request.method === 'POST') {
@@ -1363,5 +1393,4 @@ export default {
     if (url.pathname === '/' || url.pathname === '/room') return html(PAGE);
 
     return json({ error: 'not_found' }, 404);
-  },
-};
+}
