@@ -88,6 +88,8 @@ export class Room {
       return json({ ok: true });
     }
 
+    if (url.pathname === '/ws/match') return this.handleMatch(request, url);
+
     if (url.pathname === '/ws') return this.handleSocket(request, url);
 
     return json({ error: 'not_found' }, 404);
@@ -288,6 +290,53 @@ export class Room {
     server.addEventListener('error', drop);
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async handleMatch(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+
+    if (!this.queue) this.queue = [];
+    const name = (url.searchParams.get('name') || 'زائر').slice(0, 24);
+    const owner = (url.searchParams.get('owner') || '').slice(0, 40);
+    const entry = { ws: server, name, owner };
+    this.queue.push(entry);
+    this.matchBroadcast({ t: 'queued', waiting: this.queue.length });
+
+    const drop = () => {
+      this.queue = (this.queue || []).filter((q) => q !== entry);
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    server.addEventListener('message', async (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m && m.t === 'cancel') { drop(); try { server.close(); } catch (e) {} }
+    });
+
+    if (this.queue.length >= 2) {
+      const a = this.queue.shift();
+      const b = this.queue.shift();
+      const roomId = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+      const title = 'مكالمة سريعة ' + a.name + ' و' + b.name;
+      try {
+        await this.env.ROOM.get(this.env.ROOM.idFromName('lobby')).fetch('https://do/rooms', { method: 'POST', body: JSON.stringify({ id: roomId, title }) });
+        await this.env.ROOM.get(this.env.ROOM.idFromName('room:' + roomId)).fetch('https://do/title', { method: 'POST', body: JSON.stringify({ title }) });
+      } catch (e) {}
+      const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+      send(a.ws, { t: 'matched', room: roomId, title });
+      send(b.ws, { t: 'matched', room: roomId, title });
+      setTimeout(() => { try { a.ws.close(); } catch (e) {} try { b.ws.close(); } catch (e) {} }, 1500);
+    }
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  matchBroadcast(obj) {
+    const data = JSON.stringify(obj);
+    for (const q of (this.queue || [])) { try { q.ws.send(data); } catch (e) {} }
   }
 
   broadcast(obj, except) {
@@ -626,6 +675,7 @@ audio{display:none}
     <input id="name" placeholder="اكتب اسم مستعار" maxlength="24">
     <input id="title" placeholder="عنوان الغرفة (اختياري)" maxlength="40" style="margin-top:2px">
     <button class="btn" onclick="createRoom()">اعمل غرفة جديدة</button>
+    <button class="btn" style="margin-top:8px;background:linear-gradient(135deg,#ff7a59,#ff4d6d)" onclick="quickMatch()">⚡ مطابقة سريعة — كلم حد دلوقتي</button>
   </div>
   <div id="rooms"></div>
 </div>
@@ -700,6 +750,21 @@ async function loadRooms(){
       '<button class="btn" style="width:auto;padding:9px 14px" onclick="joinRoom(\''+x.id+'\')">دخول</button></div>'
     ).join('') : '<div class="card sub">مفيش غرف لسه — اعمل أول غرفة.</div>';
   }catch(e){ $('rooms').innerHTML='<div class="card sub">مش قادر أجيب الغرف.</div>'; }
+}
+
+let matchWs = null;
+function quickMatch(){
+  if(matchWs){ try{matchWs.close()}catch(e){} matchWs=null; }
+  const n = myNick(); localStorage.setItem('wisla_name', n);
+  const proto = location.protocol==='https:'?'wss':'ws';
+  matchWs = new WebSocket(proto+'://'+location.host+'/ws/match?name='+encodeURIComponent(n)+'&owner='+encodeURIComponent(owner));
+  $('notice').textContent = 'بندور على حد يطابقك...';
+  matchWs.onmessage = function(ev){
+    const m = JSON.parse(ev.data);
+    if(m.t==='queued'){ $('notice').textContent='مستنيين حد تاني... ('+m.waiting+' في الطابور)'; }
+    if(m.t==='matched'){ $('notice').textContent='لقينا حد! بنفتح الغرفة...'; location.hash = '#/room/'+m.room; try{matchWs.close()}catch(e){} matchWs=null; }
+  };
+  matchWs.onclose = function(){ if($('notice')) $('notice').textContent=''; };
 }
 
 function joinRoom(id){
@@ -1127,6 +1192,10 @@ export default {
       const roomId = url.searchParams.get('room') || '';
       if (!roomId) return json({ error: 'room_required' }, 400);
       return env.ROOM.get(env.ROOM.idFromName('room:' + roomId)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/match') {
+      return env.ROOM.get(env.ROOM.idFromName('match')).fetch(request);
     }
 
     if (url.pathname === '/api/rooms' && request.method === 'GET') {
