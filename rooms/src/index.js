@@ -99,7 +99,7 @@ export class Room {
     for (const c of this.conns.values()) if (c.mic) micCount++;
 
     const peers = [];
-    for (const c of this.conns.values()) peers.push({ id: c.id, name: c.name, mic: c.mic, vip: c.vip || 0 });
+    for (const c of this.conns.values()) peers.push({ id: c.id, name: c.name, mic: c.mic, vip: c.vip || 0, owner: c.owner || '' });
 
     let vip = 0;
     if (owner) {
@@ -115,7 +115,7 @@ export class Room {
     const lockedSeats = (await this.state.storage.get('lockedSeats')) || [];
     const giftTotal = (await this.state.storage.get('giftTotal')) || 0;
     send(server, { t: 'welcome', you: id, title, peers, micSeats: MAX_MIC, micUsed: micCount, ice: STUN, hostId, locked, mods, lockedSeats, giftTotal, gifts: GIFTS });
-    this.broadcast({ t: 'peer-join', peer: { id, name, mic: false, vip } }, server);
+    this.broadcast({ t: 'peer-join', peer: { id, name, mic: false, vip, owner } }, server);
 
     server.addEventListener('message', async (ev) => {
       let msg;
@@ -256,6 +256,213 @@ export class Room {
   }
 }
 
+const MESSAGES_PAGE = String.raw`<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>الرسايل — وصلة</title>
+<style>
+:root{--bg:#0b0e13;--card:#141a25;--line:#222b3a;--text:#e9edf4;--muted:#8e9bb0;--accent:#5b8cff;--accent2:#8b5cf6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,'Segoe UI',Tahoma,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line);font-size:15px}
+header a{color:var(--muted);text-decoration:none;font-size:18px}
+.list{flex:1;overflow-y:auto;padding:12px 16px;max-width:560px;width:100%;margin:0 auto}
+.thread{display:flex;justify-content:space-between;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:8px;text-decoration:none;color:var(--text);font-size:13.5px}
+.thread .p{font-weight:700}
+.thread .b{color:var(--muted);font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px}
+.chat{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px;max-width:560px;width:100%;margin:0 auto}
+.msg{max-width:78%;padding:9px 12px;border-radius:14px;font-size:13.5px;line-height:1.6;background:#1a2230;align-self:flex-start}
+.msg.me{background:linear-gradient(135deg,var(--accent),var(--accent2));align-self:flex-end;color:#fff}
+.composer{display:flex;gap:8px;padding:10px 16px 16px;border-top:1px solid var(--line);max-width:560px;width:100%;margin:0 auto}
+input{flex:1;padding:12px;border-radius:12px;border:1px solid #2a3444;background:#0f141d;color:var(--text);font:inherit}
+button{padding:0 18px;border:0;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font:inherit;font-weight:700}
+.empty{color:var(--muted);font-size:13px;text-align:center;margin-top:30px}
+</style></head><body>
+<header><a href="/">↩</a><span id="title">الرسايل</span></header>
+<div id="list" class="list"></div>
+<div id="chat" class="chat" style="display:none"></div>
+<div class="composer" id="composer" style="display:none">
+  <input id="msg" placeholder="اكتب رسالة..." maxlength="500" onkeydown="if(event.key==='Enter')send()">
+  <button onclick="send()">إرسال</button>
+</div>
+<script>
+const me = localStorage.getItem('wisla_owner') || '';
+const qs = new URLSearchParams(location.search);
+const peer = qs.get('with') || '';
+const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let names = {};
+async function loadNames(list){
+  for(const p of list){ if(names[p]) continue;
+    try{ const d = await (await fetch('/api/profile?owner='+encodeURIComponent(p))).json(); names[p] = (d.profile||{}).name || p; }catch(e){ names[p]=p; }
+  }
+}
+async function loadList(){
+  const d = await (await fetch('/api/dms?owner='+encodeURIComponent(me))).json();
+  const threads = d.threads || [];
+  await loadNames(threads.map(function(t){return t.peer;}));
+  document.getElementById('list').innerHTML = threads.length ? threads.map(function(t){
+    return '<a class="thread" href="/messages?with='+encodeURIComponent(t.peer)+'"><div><div class="p">'+esc(names[t.peer]||t.peer)+'</div><div class="b">'+esc(t.body)+'</div></div><span class="b">'+t.created_at.slice(11,16)+'</span></a>';
+  }).join('') : '<div class="empty">مفيش رسايل لسه. تقدر تفتح بروفايل أي حد وتكلمه.</div>';
+}
+async function loadThread(){
+  const d = await (await fetch('/api/dms?owner='+encodeURIComponent(me)+'&with='+encodeURIComponent(peer))).json();
+  const msgs = d.messages || [];
+  const el = document.getElementById('chat');
+  el.innerHTML = msgs.map(function(m){ return '<div class="msg '+(m.from_owner===me?'me':'')+'">'+esc(m.body)+'</div>'; }).join('') || '<div class="empty">ابدأ المحادثة</div>';
+  el.scrollTop = el.scrollHeight;
+}
+async function send(){
+  const v = (document.getElementById('msg').value||'').trim();
+  if(!v) return;
+  const r = await fetch('/api/dms',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner:me,to:peer,body:v})});
+  if(r.ok){ document.getElementById('msg').value=''; loadThread(); }
+  else { const d = await r.json(); alert(d.message || 'مش قادر أبعت.'); }
+}
+if(peer){
+  document.getElementById('list').style.display='none';
+  document.getElementById('chat').style.display='flex';
+  document.getElementById('composer').style.display='flex';
+  fetch('/api/profile?owner='+encodeURIComponent(peer)).then(function(r){return r.json();}).then(function(d){ document.getElementById('title').textContent = (d.profile||{}).name || 'محادثة'; });
+  loadThread(); setInterval(loadThread, 4000);
+} else { loadList(); setInterval(loadList, 6000); }
+</script></body></html>`;
+
+const PROFILE_PAGE = String.raw`<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>بروفايل — وصلة</title>
+<style>
+:root{--bg:#0b0e13;--card:#141a25;--line:#222b3a;--text:#e9edf4;--muted:#8e9bb0;--accent:#5b8cff;--accent2:#8b5cf6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;padding-bottom:80px}
+.wrap{max-width:560px;margin:0 auto;padding:14px 14px 0}
+.topbar{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:12.5px;margin-bottom:8px}
+.topbar a{color:var(--muted);text-decoration:none;font-size:18px}
+.head{display:flex;align-items:center;gap:14px;margin:6px 0 14px}
+.ava{width:76px;height:76px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-size:30px;font-weight:800;flex:0 0 auto}
+.who{flex:1}
+.name{font-size:19px;font-weight:700;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.uid{color:var(--muted);font-size:11.5px;margin-top:2px}
+.badge{display:inline-flex;align-items:center;gap:4px;background:#1b2433;border:1px solid var(--line);color:#c8d4e6;font-size:11px;padding:2px 8px;border-radius:999px}
+.badge.gold{background:linear-gradient(135deg,#f5b942,#e58b2a);color:#2a1a00;border:0;font-weight:800}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 6px;text-align:center;margin-bottom:14px}
+.stats b{display:block;font-size:16px}
+.stats span{font-size:11px;color:var(--muted)}
+.rows{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px;padding:14px;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;font-size:14px}
+.row:last-child{border-bottom:0}
+.row .ic{width:22px;text-align:center;font-size:16px}
+.row .ar{margin-inline-start:auto;color:#5c6879;font-size:16px}
+.row.soon{opacity:.55}
+.soon-tag{font-size:10px;background:#1b2433;border:1px solid var(--line);color:var(--muted);padding:2px 7px;border-radius:999px;margin-inline-start:auto}
+.vip{background:linear-gradient(135deg,#2a2410,#3a2a08);border:1px solid #6b5320;border-radius:14px;padding:14px;display:flex;align-items:center;gap:10px;margin-bottom:12px;text-decoration:none;color:#ffe6a8}
+.vip .t{flex:1}
+.vip .t b{display:block;font-size:14.5px}
+.vip .t span{font-size:11.5px;color:#c8a86a}
+.bar{position:fixed;inset-inline:0;bottom:0;background:#0f141d;border-top:1px solid var(--line);display:flex;justify-content:space-around;align-items:center;padding:8px 6px;max-width:560px;margin:0 auto}
+.bar a{color:var(--muted);text-decoration:none;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px}
+.bar a.on{color:var(--text)}
+.bar .cam{width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-size:22px;color:#fff;text-decoration:none;margin-top:-14px}
+.muted{color:var(--muted);font-size:12px}
+</style></head><body>
+<div class="wrap">
+  <div class="topbar"><a href="/" title="رجوع">↩</a><span id="country">مصر 🇪🇬</span></div>
+  <div class="head">
+    <div class="ava" id="ava">🙂</div>
+    <div class="who">
+      <div class="name"><span id="pname">...</span><span id="vipbadge"></span></div>
+      <div class="uid">ID: <span id="pid">—</span></div>
+      <div style="margin-top:6px" id="badges"></div>
+    </div>
+  </div>
+  <div class="stats">
+    <div><b id="sFollow">0</b><span>متابعين</span></div>
+    <div><b id="sFollowing">0</b><span>متابعون</span></div>
+    <div><b id="sDiamonds">0</b><span>💎 الواردة</span></div>
+    <div><b id="sSent">0</b><span>🪙 تم الإرسال</span></div>
+  </div>
+  <div id="followWrap"></div>
+  <div class="rows">
+    <div class="row soon"><span class="ic">📝</span><span>منشوراتي</span><span class="soon-tag">قريبًا</span></div>
+    <div class="row soon"><span class="ic">👨‍👩‍👧</span><span>العائلة</span><span class="soon-tag">قريبًا</span></div>
+    <div class="row soon"><span class="ic">🪙</span><span>شراء العملات</span><span class="soon-tag">قريبًا</span></div>
+    <div class="row soon"><span class="ic">🛍️</span><span>المتجر</span><span class="soon-tag">قريبًا</span></div>
+  </div>
+  <a class="vip" href="#" onclick="alert('الترقية بتيجي من قيمة الهدايا اللي بتبعتها.');return false">
+    <span style="font-size:22px">👑</span>
+    <span class="t"><b id="vipTitle">قم بالترقية الآن</b><span id="vipSub">اجمع عملات وابعت هدايا وارتقِ</span></span>
+    <span>‹</span>
+  </a>
+  <div class="rows">
+    <div class="row"><span class="ic">🎖️</span><span>مستوى المستخدم</span><span class="ar" id="levelVal">‹</span></div>
+    <div class="row soon"><span class="ic">📹</span><span>إعدادات المكالمات الخاصة</span><span class="soon-tag">قريبًا</span></div>
+    <a class="row" href="/leaderboard"><span class="ic">🏆</span><span>أفضل الداعمين</span><span class="ar">‹</span></a>
+  </div>
+  <div class="rows" id="giftBox" style="display:none">
+    <div style="padding:12px 14px;font-size:12.5px;color:var(--muted)">آخر الهدايا المستلمة</div>
+    <div id="gifts" style="padding:0 14px 12px;font-size:13px;color:#c8d4e6"></div>
+  </div>
+  <div class="rows" id="editBox" style="display:none;padding:14px">
+    <div class="muted" style="margin-bottom:6px">تعديل بروفايلك</div>
+    <input id="ename" maxlength="24" placeholder="الاسم" style="width:100%;padding:11px;border-radius:11px;border:1px solid #2a3444;background:#0f141d;color:#e9edf4;font:inherit;margin-top:8px">
+    <input id="eavatar" maxlength="4" placeholder="إيموجي كصورة" style="width:100%;padding:11px;border-radius:11px;border:1px solid #2a3444;background:#0f141d;color:#e9edf4;font:inherit;margin-top:8px">
+    <input id="ebio" maxlength="120" placeholder="نبذة قصيرة" style="width:100%;padding:11px;border-radius:11px;border:1px solid #2a3444;background:#0f141d;color:#e9edf4;font:inherit;margin-top:8px">
+    <button onclick="saveProfile()" style="width:100%;padding:12px;border-radius:12px;border:0;background:linear-gradient(135deg,#5b8cff,#8b5cf6);color:#fff;font:inherit;font-weight:700;margin-top:10px">حفظ</button>
+  </div>
+</div>
+<div class="bar">
+  <a href="/"><span style="font-size:19px">🏠</span>الغرف</a>
+  <a href="#" onclick="alert('الرسايل جاية في التحديث اللي بعده');return false"><span style="font-size:19px">💬</span>الرسايل</a>
+  <a class="cam" href="/" title="اعمل غرفة">📹</a>
+  <a href="/leaderboard"><span style="font-size:19px">🏆</span>الترتيب</a>
+  <a class="on" href="/u"><span style="font-size:19px">👤</span>حسابي</a>
+</div>
+<script>
+const qs = new URLSearchParams(location.search);
+const me = localStorage.getItem('wisla_owner') || '';
+let target = qs.get('owner') || me;
+const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const VIP_NAMES = ['عضو جديد','VIP ١','VIP ٢','VIP ٣','VIP ٤'];
+async function load(){
+  const d = await (await fetch('/api/profile?owner='+encodeURIComponent(target)+'&me='+encodeURIComponent(me))).json();
+  const p = d.profile || {};
+  document.getElementById('ava').textContent = p.avatar || '🙂';
+  document.getElementById('pname').textContent = p.name || 'مستخدم';
+  document.getElementById('pid').textContent = (target || '').toUpperCase();
+  document.getElementById('sFollow').textContent = d.followers;
+  document.getElementById('sFollowing').textContent = d.following;
+  document.getElementById('sDiamonds').textContent = d.coinsReceived || 0;
+  document.getElementById('sSent').textContent = d.spent || 0;
+  document.getElementById('vipbadge').innerHTML = d.vip ? '<span class="badge gold">V'+d.vip+'</span>' : '';
+  const badges = [];
+  if (d.followers >= 10) badges.push('<span class="badge">🏅 المعجبون</span>');
+  if (d.vip) badges.push('<span class="badge">'+VIP_NAMES[d.vip]+'</span>');
+  if (d.giftsReceived) badges.push('<span class="badge">🎁 '+d.giftsReceived+' هدية</span>');
+  document.getElementById('badges').innerHTML = badges.join(' ');
+  document.getElementById('levelVal').textContent = VIP_NAMES[d.vip] || 'عضو جديد';
+  document.getElementById('vipTitle').textContent = d.vip ? ('أنت ' + VIP_NAMES[d.vip]) : 'قم بالترقية الآن';
+  document.getElementById('vipSub').textContent = 'المستوى الجاي عند ' + d.next + ' 🪙';
+  const fw = document.getElementById('followWrap');
+  if (target !== me && me) {
+    fw.innerHTML = '<button onclick="toggleFollow()" style="width:100%;padding:12px;border-radius:12px;border:0;background:linear-gradient(135deg,#5b8cff,#8b5cf6);color:#fff;font:inherit;font-weight:700;margin-bottom:12px">'+(d.followingMe?'إلغاء المتابعة':'متابعة')+'</button>';
+  } else if (target === me) {
+    fw.innerHTML = '<button onclick="showEdit()" style="width:100%;padding:12px;border-radius:12px;border:1px solid #222b3a;background:#1a2230;color:#e9edf4;font:inherit;font-weight:700;margin-bottom:12px">تعديل بروفايلي</button>';
+  }
+  if ((d.recentGifts||[]).length) {
+    document.getElementById('giftBox').style.display='block';
+    document.getElementById('gifts').innerHTML = d.recentGifts.map(function(g){ return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #1c2432"><span>'+esc(g.gift_id)+'</span><span>'+g.amount+' 💎</span></div>'; }).join('');
+  }
+}
+function showEdit(){ document.getElementById('editBox').style.display='block'; }
+async function toggleFollow(){
+  await fetch('/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner:me,target:target,on:true})});
+  load();
+}
+async function saveProfile(){
+  await fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner:me,name:document.getElementById('ename').value,avatar:document.getElementById('eavatar').value,bio:document.getElementById('ebio').value})});
+  target = me; load();
+}
+load();
+</script></body></html>`;
+
 const LEADERBOARD = String.raw`<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>الترتيب — غرف وصلة</title>
@@ -351,6 +558,10 @@ input{width:100%;padding:12px;border-radius:11px;border:1px solid #2a3444;backgr
 .giftbtn{background:#101724;border:1px solid var(--line);border-radius:12px;padding:8px 4px;color:var(--text);display:flex;flex-direction:column;align-items:center;gap:2px}
 .giftbtn .ge{font-size:22px}
 .giftbtn .gp{font-size:10.5px;color:var(--muted)}
+.vstrip{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:10px 0}
+.vtile{position:relative;background:#0f141d;border:1px solid var(--line);border-radius:12px;overflow:hidden;aspect-ratio:4/3}
+.vtile video{width:100%;height:100%;object-fit:cover;background:#000}
+.vtile .lbl{position:absolute;bottom:4px;inset-inline-start:6px;font-size:10.5px;background:rgba(0,0,0,.55);padding:1px 6px;border-radius:6px}
 .vip{background:linear-gradient(135deg,#f5b942,#e58b2a);color:#2a1a00;font-size:9.5px;padding:1px 5px;border-radius:6px;font-weight:800}
 .flygift{position:fixed;bottom:90px;font-size:34px;animation:fly 2.4s ease-out forwards;pointer-events:none;z-index:60}
 @keyframes fly{0%{transform:translateY(0) scale(.7);opacity:0}20%{opacity:1}100%{transform:translateY(-320px) scale(1.3);opacity:0}}
@@ -385,11 +596,15 @@ audio{display:none}
       <button class="tb" onclick="reportUser()">🚩 بلاغ</button>
       <button class="tb" onclick="blockUser()">🚫 حظر</button>
       <button class="tb" id="coinBtn" onclick="claimDaily()">🪙 0</button>
+      <a class="tb" href="/u" target="_blank" style="text-decoration:none">👤 بروفايلي</a>
+      <button class="tb" id="notifBtn" onclick="showNotifs()">🔔 0</button>
     </div>
     <div class="host" id="hostPanel"></div>
+    <div class="vstrip" id="vstrip"></div>
     <div class="grid" id="seats"></div>
     <div class="controls">
       <button class="btn micoff" id="micBtn" onclick="toggleMic()">🎤 شغّل المايك</button>
+      <button class="btn micoff" id="camBtn" onclick="toggleVideo()">📹 شغّل الكاميرا</button>
     </div>
     <div class="notice" id="notice">لسه محدش شغّل المايك. اضغط «شغّل المايك» عشان تتكلم.</div>
   </div>
@@ -408,6 +623,7 @@ let pcs=new Map();
 let localStream=null, micOn=false, iceServers=[{urls:['stun:stun.l.google.com:19302']}];
 let hands=new Set(), hostId=null, locked=false, coins=0, blocked=new Set();
 let gifts=[], giftTotal=0, mods=[], lockedSeats=[], mySeat=null;
+let videoOn=false, videoStream=null;
 let owner = localStorage.getItem('wisla_owner');
 if(!owner){ owner = 'o'+Math.random().toString(36).slice(2,10); localStorage.setItem('wisla_owner', owner); }
 
@@ -471,6 +687,8 @@ function onMsg(ev){
     hostId = m.hostId || null; locked = !!m.locked;
     gifts = m.gifts || []; giftTotal = m.giftTotal || 0; mods = m.mods || []; lockedSeats = m.lockedSeats || [];
     refreshCoins();
+    fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner:owner,name:myName})}).catch(function(){});
+    refreshNotifs();
     render();
     addMsg('النظام','دخلت الغرفة. اضغط «شغّل المايك» لو عايز تتكلم.');
   } else if(m.t==='peer-join'){
@@ -576,8 +794,10 @@ function newPc(id){
   const pc = new RTCPeerConnection({iceServers});
   pcs.set(id,pc);
   if(localStream) localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
+  if(videoStream) videoStream.getTracks().forEach(t=>pc.addTrack(t,videoStream));
   pc.onicecandidate = e => { if(e.candidate && ws) ws.send(JSON.stringify({t:'signal',to:id,data:{kind:'ice',candidate:e.candidate}})); };
   pc.ontrack = e => {
+    if(e.track.kind === 'video'){ addVideoTile(id, e.streams[0]); return; }
     let a=document.getElementById('audio-'+id);
     if(!a){ a=document.createElement('audio'); a.id='audio-'+id; a.autoplay=true; a.playsInline=true; document.body.appendChild(a); }
     a.srcObject = e.streams[0];
@@ -597,7 +817,7 @@ async function offerTo(id){
 async function onSignal(from, data){
   if(!data) return;
   if(data.kind==='offer'){
-    if(!micOn) return;
+    if(!micOn && !videoOn) return;
     let pc = pcs.get(from);
     if(pc && pc.signalingState!=='stable'){
       if(String(myId) < String(from)) return;
@@ -615,9 +835,49 @@ async function onSignal(from, data){
   }
 }
 
+function addVideoTile(id, stream){
+  const strip = $('vstrip');
+  let tile = document.getElementById('vt-'+id);
+  if(!tile){
+    tile = document.createElement('div'); tile.className='vtile'; tile.id='vt-'+id;
+    const v = document.createElement('video'); v.autoplay = true; v.playsInline = true;
+    const p = peers.get(id);
+    const lbl = document.createElement('div'); lbl.className='lbl'; lbl.textContent = (id==='me') ? 'إنت' : (p ? p.name : id);
+    tile.appendChild(v); tile.appendChild(lbl); strip.appendChild(tile);
+  }
+  const v = tile.querySelector('video');
+  v.srcObject = stream;
+  v.play().catch(function(){});
+}
+
+async function toggleVideo(){
+  if(videoOn){ stopVideo(); return; }
+  try{
+    videoStream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},facingMode:'user'}, audio:false});
+  }catch(e){
+    $('notice').textContent = 'مش قادر أوصل للكاميرا: ' + ((e && e.message) || 'مرفوض');
+    return;
+  }
+  videoOn = true;
+  $('camBtn').textContent = '📷 اقفل الكاميرا'; $('camBtn').className = 'btn mic';
+  addVideoTile('me', videoStream);
+  for(const id of Array.from(pcs.keys())) closePeer(id);
+  for(const entry of peers.entries()) if(entry[1].mic || videoOn) await offerTo(entry[0]);
+}
+
+function stopVideo(){
+  videoOn = false;
+  $('camBtn').textContent = '📹 شغّل الكاميرا'; $('camBtn').className = 'btn micoff';
+  const meTile = document.getElementById('vt-me'); if(meTile) meTile.remove();
+  for(const id of Array.from(pcs.keys())) closePeer(id);
+  if(videoStream){ videoStream.getTracks().forEach(function(t){ t.stop(); }); videoStream = null; }
+  if(micOn) for(const entry of peers.entries()) if(entry[1].mic) offerTo(entry[0]);
+}
+
 function closePeer(id){
   const pc=pcs.get(id); if(pc){ try{pc.close()}catch(e){} pcs.delete(id); }
   const a=document.getElementById('audio-'+id); if(a){ a.srcObject=null; a.remove(); }
+  const t=document.getElementById('vt-'+id); if(t) t.remove();
 }
 
 function toggleHand(){
@@ -686,6 +946,21 @@ function pickPeer(question){
   return ids[idx];
 }
 
+async function refreshNotifs(){
+  try{
+    const d = await (await fetch('/api/notifications?owner='+encodeURIComponent(owner))).json();
+    const list = d.notifications || [];
+    window.__notifs = list;
+    const b = $('notifBtn'); if(b) b.textContent = '🔔 ' + list.length;
+  }catch(e){}
+}
+
+function showNotifs(){
+  const list = window.__notifs || [];
+  if(!list.length){ $('notice').textContent = 'مفيش إشعارات لسه.'; return; }
+  $('notice').textContent = list.slice(0,3).map(function(n){ return '• ' + n.body + (n.from_owner ? ' (' + n.from_owner + ')' : ''); }).join('   ');
+}
+
 function updateGiftCount(){ const el=$('giftCount'); if(el) el.textContent='🎁 '+giftTotal; }
 
 function floatGift(emoji){
@@ -744,7 +1019,7 @@ function blockUser(){
   $('notice').textContent = 'اتحظر — رسايله مش هتظهرلك.';
 }
 
-function leaveRoom(){ stopMic(); closeSocket(); roomId=null; location.hash=''; }
+function leaveRoom(){ stopVideo(); stopMic(); closeSocket(); roomId=null; var vs=$('vstrip'); if(vs) vs.innerHTML=''; location.hash=''; }
 
 $('name').value = localStorage.getItem('wisla_name')||'';
 route();
@@ -808,6 +1083,8 @@ export default {
       return json({ coins: fresh ? fresh.coins : BONUS, granted: true });
     }
 
+    if (url.pathname === '/api/ping2') return json({ ok: true, build: 'v6' });
+
     if (url.pathname === '/api/leaderboard') {
       const range = url.searchParams.get('range') || '24h';
       const since = range === '24h' ? new Date(Date.now() - 864e5).toISOString()
@@ -826,6 +1103,100 @@ export default {
     }
 
     if (url.pathname === '/leaderboard') return html(LEADERBOARD);
+
+    if (url.pathname === '/u') return html(PROFILE_PAGE);
+
+    if (url.pathname === '/messages') return html(MESSAGES_PAGE);
+
+    if (url.pathname === '/api/dms' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const from = String(b.owner || '').slice(0, 40);
+      const to = String(b.to || '').slice(0, 40);
+      const body = String(b.body || '').slice(0, 500).trim();
+      if (!from || !to || !body || from === to) return json({ error: 'invalid' }, 400);
+      const blocked = await env.DB.prepare('SELECT 1 AS x FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)').bind(from, to, to, from).first();
+      if (blocked) return json({ error: 'blocked', message: 'مش ممكن تبعت رسالة للشخص ده.' }, 403);
+      await env.DB.prepare('INSERT INTO dms (id, from_owner, to_owner, body, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), from, to, body, new Date().toISOString()).run();
+      await env.DB.prepare('INSERT INTO notifications (id, owner, kind, body, from_owner, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), to, 'dm', body.slice(0, 60), from, new Date().toISOString()).run();
+      return json({ ok: true });
+    }
+
+    if (url.pathname === '/api/dms' && request.method === 'GET') {
+      const owner = url.searchParams.get('owner') || '';
+      const peer = url.searchParams.get('with') || '';
+      if (!owner) return json({ error: 'owner_required' }, 400);
+      if (peer) {
+        const rows = await env.DB.prepare('SELECT * FROM dms WHERE (from_owner = ? AND to_owner = ?) OR (from_owner = ? AND to_owner = ?) ORDER BY created_at ASC LIMIT 200')
+          .bind(owner, peer, peer, owner).all();
+        return json({ messages: rows.results || [] });
+      }
+      const rows = await env.DB.prepare('SELECT CASE WHEN from_owner = ? THEN to_owner ELSE from_owner END AS peer, body, created_at FROM dms WHERE from_owner = ? OR to_owner = ? ORDER BY created_at DESC LIMIT 100')
+        .bind(owner, owner, owner).all();
+      const seen = {};
+      const threads = [];
+      for (const r of (rows.results || [])) {
+        if (seen[r.peer]) continue;
+        seen[r.peer] = 1;
+        threads.push(r);
+      }
+      return json({ threads: threads.slice(0, 30) });
+    }
+
+    if (url.pathname === '/api/profile' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const owner = String(b.owner || '').slice(0, 40);
+      if (!owner) return json({ error: 'owner_required' }, 400);
+      await env.DB.prepare('INSERT INTO profiles (owner, name, avatar, bio, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET name = excluded.name, avatar = excluded.avatar, bio = excluded.bio')
+        .bind(owner, String(b.name || '').slice(0, 24), String(b.avatar || '').slice(0, 4), String(b.bio || '').slice(0, 120), new Date().toISOString()).run();
+      return json({ ok: true });
+    }
+
+    if (url.pathname === '/api/profile' && request.method === 'GET') {
+      const owner = url.searchParams.get('owner') || '';
+      const meOwner = url.searchParams.get('me') || '';
+      const p = await env.DB.prepare('SELECT * FROM profiles WHERE owner = ?').bind(owner).first();
+      const spent = await env.DB.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM coin_ledger WHERE from_owner = ?').bind(owner).first();
+      const recv = await env.DB.prepare('SELECT COALESCE(SUM(amount),0) AS s, COUNT(*) AS c FROM coin_ledger WHERE to_owner = ?').bind(owner).first();
+      const followers = await env.DB.prepare('SELECT COUNT(*) AS c FROM follows WHERE followee_id = ?').bind(owner).first();
+      const following = await env.DB.prepare('SELECT COUNT(*) AS c FROM follows WHERE follower_id = ?').bind(owner).first();
+      const followingMe = meOwner ? await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND followee_id = ?').bind(meOwner, owner).first() : null;
+      const gifts = await env.DB.prepare('SELECT gift_id, amount, created_at FROM room_gifts WHERE to_owner = ? ORDER BY created_at DESC LIMIT 5').bind(owner).all();
+      return json({
+        profile: p || { owner: owner, name: 'مستخدم', avatar: '🙂', bio: '' },
+        spent: (spent && spent.s) || 0,
+        giftsReceived: (recv && recv.c) || 0,
+        coinsReceived: (recv && recv.s) || 0,
+        vip: vipLevel((spent && spent.s) || 0),
+        next: VIP_TIERS[Math.min(vipLevel((spent && spent.s) || 0) + 1, VIP_TIERS.length - 1)],
+        followers: (followers && followers.c) || 0,
+        following: (following && following.c) || 0,
+        followingMe: !!followingMe,
+        recentGifts: gifts.results || [],
+      });
+    }
+
+    if (url.pathname === '/api/follow' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const owner = String(b.owner || '').slice(0, 40);
+      const target = String(b.target || '').slice(0, 40);
+      if (!owner || !target || owner === target) return json({ error: 'invalid' }, 400);
+      if (b.on) {
+        await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)').bind(owner, target, new Date().toISOString()).run();
+        await env.DB.prepare('INSERT INTO notifications (id, owner, kind, body, from_owner, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(crypto.randomUUID(), target, 'follow', 'بدأ يتابعك', owner, new Date().toISOString()).run();
+      } else {
+        await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').bind(owner, target).run();
+      }
+      return json({ ok: true });
+    }
+
+    if (url.pathname === '/api/notifications' && request.method === 'GET') {
+      const owner = url.searchParams.get('owner') || '';
+      const rows = await env.DB.prepare('SELECT * FROM notifications WHERE owner = ? ORDER BY created_at DESC LIMIT 30').bind(owner).all();
+      return json({ notifications: rows.results || [] });
+    }
 
     if (url.pathname === '/' || url.pathname === '/room') return html(PAGE);
 
