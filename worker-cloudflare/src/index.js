@@ -762,7 +762,7 @@ input{padding:9px 11px;border-radius:9px;border:1px solid #2c3442;background:#15
 a{color:#7cc4ff}code{background:#1b2130;padding:1px 5px;border-radius:5px;font-size:12px}
 .badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#1b2130;font-size:11px;color:#9fb0c4}`;
 
-function adminPage(env, key, rows, stats, note) {
+function adminPage(env, key, rows, stats, note, contactRows = []) {
   const list = rows.map((r) => {
     const canDelete = r.target_type === 'message';
     return `<tr>
@@ -792,10 +792,21 @@ ${rows.length ? `<table><thead><tr><th>التاريخ</th><th>المُبلِّغ
 <form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="unblock_user">
 <input name="target" placeholder="user id" required> <button class="ok">ارفع الحظر</button></form>
 <p class="muted">الحظر بيمنع المراسلة والمكالمات والظهور في الاكتشاف. <a href="/admin?key=${encodeURIComponent(key)}">تحديث</a></p>
+<h2>رسايل التواصل من الموقع</h2>
+${contactRows.length ? `<table><thead><tr><th>التاريخ</th><th>الاسم</th><th>الإيميل</th><th>الرسالة</th><th>إجراء</th></tr></thead><tbody>${contactRows.map((c) => `<tr>
+<td class="muted">${esc(c.created_at.slice(0, 16).replace('T', ' '))}</td>
+<td>${esc(c.name)}</td>
+<td>${esc(c.email)}</td>
+<td>${esc(c.body)}</td>
+<td>
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="contact_done"><input type="hidden" name="target" value="${esc(c.id)}"><button class="ok">تم الرد</button></form>
+<form method="post" action="/admin/action"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="action" value="contact_delete"><input type="hidden" name="target" value="${esc(c.id)}"><button class="danger">احذف</button></form>
+</td></tr>`).join('')}</tbody></table>` : '<p class="muted">مفيش رسايل تواصل.</p>'}
 </body></html>`;
 }
 
 async function adminData(env) {
+  const contactRows = (await env.DB.prepare("SELECT * FROM contact_messages WHERE status != 'deleted' ORDER BY created_at DESC LIMIT 50").all()).results || [];
   const rows = (await env.DB.prepare(
     `SELECT r.*, u.name AS reporter_name,
        CASE WHEN r.target_type = 'message' THEN (SELECT m.sender_id FROM messages m WHERE m.id = r.target_id) ELSE r.target_id END AS target_owner
@@ -809,7 +820,7 @@ async function adminData(env) {
     open: await one("SELECT COUNT(*) AS c FROM reports WHERE status = 'open'"),
     blocks: await one('SELECT COUNT(*) AS c FROM blocks'),
   };
-  return { rows, stats };
+  return { rows, stats, contactRows };
 }
 
 function adminCookie(req) {
@@ -852,8 +863,8 @@ route('GET', '/admin', async (req, env) => {
   const gate = await adminAllowed(req, env);
   if (!gate.ok) return html(LOGIN_PAGE(env), 401);
   const key = new URL(req.url).searchParams.get('key') || '';
-  const { rows, stats } = await adminData(env);
-  return html(adminPage(env, key, rows, stats, ''));
+  const { rows, stats, contactRows } = await adminData(env);
+  return html(adminPage(env, key, rows, stats, '', contactRows));
 });
 
 route('POST', '/admin/login', async (req, env) => {
@@ -891,6 +902,12 @@ route('POST', '/admin/action', async (req, env) => {
   } else if (action === 'unblock_user' && target) {
     await env.DB.prepare('UPDATE users SET blocked_admin = 0 WHERE id = ?').bind(target).run();
     note = 'اترجع الحساب.';
+  } else if (action === 'contact_done' && target) {
+    await env.DB.prepare("UPDATE contact_messages SET status = 'done' WHERE id = ?").bind(target).run();
+    note = 'الرسالة اتعلّمت كمتردود عليها.';
+  } else if (action === 'contact_delete' && target) {
+    await env.DB.prepare('DELETE FROM contact_messages WHERE id = ?').bind(target).run();
+    note = 'الرسالة اتحذفت.';
   } else if (action === 'resolve' && report) {
     await env.DB.prepare("UPDATE reports SET status = 'resolved' WHERE id = ?").bind(report).run();
     note = 'البلاغ اتقفل.';
@@ -901,8 +918,8 @@ route('POST', '/admin/action', async (req, env) => {
   if (report && (action === 'delete_message' || action === 'block_user')) {
     await env.DB.prepare("UPDATE reports SET status = 'resolved' WHERE id = ?").bind(report).run();
   }
-  const { rows, stats } = await adminData(env);
-  return html(adminPage(env, key, rows, stats, note));
+  const { rows, stats, contactRows } = await adminData(env);
+  return html(adminPage(env, key, rows, stats, note, contactRows));
 });
 
 /* --------------------------------------------------------------- entrypoint */

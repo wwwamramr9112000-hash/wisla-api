@@ -53,8 +53,9 @@ footer{border-top:1px solid var(--line);margin-top:20px;padding:26px 0 40px;colo
 .doc .meta{color:var(--muted);font-size:13px;margin-bottom:22px}
 form.deletion{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-top:18px}
 form.deletion label{display:block;font-size:13.5px;color:var(--muted);margin:12px 0 6px}
-form.deletion input{width:100%;padding:12px;border-radius:11px;border:1px solid #2a3444;background:#0f141d;color:var(--text);font-size:15px;font-family:inherit}
+form.deletion input,form.deletion textarea{width:100%;padding:12px;border-radius:11px;border:1px solid #2a3444;background:#0f141d;color:var(--text);font-size:15px;font-family:inherit}
 form.deletion button{margin-top:16px;width:100%;padding:13px;border:0;border-radius:12px;background:#e5484d;color:#fff;font-size:15px;font-weight:700;font-family:inherit}
+.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 .msg{background:#1b2430;border:1px solid #26324a;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:14.5px}
 @media(min-width:640px){.grid{grid-template-columns:1fr 1fr}h1{font-size:42px}}
 `;
@@ -222,7 +223,7 @@ export function privacy() {
 <p>لو غيّرنا السياسة، بنحدّث التاريخ فوق. التغييرات المهمة بنبلّغ عنها جوه التطبيق.</p>
 
 <h2>١٠) التواصل</h2>
-<p>لأي سؤال عن الخصوصية: <a href="mailto:${CONTACT}">${CONTACT}</a></p>
+<p>لأي سؤال عن الخصوصية أو طلب يخص بياناتك، استخدم <a href="/contact">صفحة التواصل</a> — الرسايل بتوصل لفريق التطبيق.</p>
 </div></main>` + footer();
 }
 
@@ -277,7 +278,7 @@ export function terms() {
 <p>تقدر تحذف حسابك في أي وقت من داخل التطبيق أو من <a href="/delete-account">صفحة حذف الحساب</a>.</p>
 
 <h2>١٠) التواصل</h2>
-<p>لأي استفسار عن الشروط: <a href="mailto:${CONTACT}">${CONTACT}</a></p>
+<p>لأي استفسار عن الشروط، استخدم <a href="/contact">صفحة التواصل</a>.</p>
 </div></main>` + footer();
 }
 
@@ -297,13 +298,20 @@ ${message ? `<div class="msg">${message}</div>` : ''}
 </div></main>` + footer();
 }
 
-export function contact() {
-  return head('تواصل معنا — وصلة', 'طرق التواصل مع فريق تطبيق وصلة.') + nav() + `
+export function contact(message = '') {
+  return head('تواصل معنا — وصلة', 'صفحة التواصل مع فريق تطبيق وصلة.') + nav() + `
 <main class="doc"><div class="wrap">
 <h1>تواصل معنا</h1>
-<p>لأي استفسار، مشكلة، بلاغ عن محتوى، أو طلب يخص بياناتك:</p>
-<div class="card" style="margin-top:14px"><h3>البريد الإلكتروني</h3><p><a href="mailto:${CONTACT}">${CONTACT}</a></p></div>
-<div class="card" style="margin-top:12px"><h3>البلاغات جوه التطبيق</h3><p>أسرع طريقة للإبلاغ عن مستخدم أو محتوى هي زرار «إبلاغ» جوه المحادثة — البلاغات دي بتوصل للإشراف مباشرة.</p></div>
+<p>اكتب رسالتك وهتوصل لفريق التطبيق. مناسب للاستفسارات، مشاكل الحساب، البلاغات، وطلبات الخصوصية.</p>
+${message ? `<div class="msg">${message}</div>` : ''}
+<form class="deletion" method="post" action="/contact">
+<label>الاسم</label><input name="name" type="text" required maxlength="60" autocomplete="name">
+<label>البريد الإلكتروني</label><input name="email" type="email" required maxlength="120" autocomplete="email">
+<label>الرسالة</label><textarea name="message" required maxlength="2000" rows="6"></textarea>
+<div class="hp" aria-hidden="true"><label>موقعك</label><input name="website" type="text" tabindex="-1" autocomplete="off"></div>
+<button type="submit">إرسال الرسالة</button>
+</form>
+<div class="card" style="margin-top:16px"><h3>البلاغات جوه التطبيق أسرع</h3><p>للإبلاغ عن مستخدم أو محتوى، استخدم زرار «إبلاغ» جوه المحادثة — البلاغات دي بتوصل للإشراف مباشرة.</p></div>
 <div class="card" style="margin-top:12px"><h3>حذف الحساب</h3><p>من <a href="/delete-account">صفحة حذف الحساب</a> أو من إعدادات التطبيق.</p></div>
 <p style="margin-top:18px;color:var(--muted);font-size:14px">بنرد عادة في خلال ٢-٣ أيام عمل.</p>
 </div></main>` + footer();
