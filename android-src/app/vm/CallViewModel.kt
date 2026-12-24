@@ -175,12 +175,13 @@ class CallViewModel(private val api: ApiClient) : ViewModel() {
                 }
                 call.onConnectionState = { state ->
                     status = when (state) {
-                        "CONNECTED" -> "متصل"
+                        "CONNECTED" -> { restartAttempts = 0; "متصل" }
                         "DISCONNECTED" -> "الاتصال ضعيف..."
-                        "FAILED" -> "فشل الاتصال"
+                        "FAILED" -> "فشل الاتصال — بنحاول نرجّعه"
                         "CLOSED" -> "انتهت المكالمة"
                         else -> status
                     }
+                    if (state == "FAILED" || state == "DISCONNECTED") tryIceRestart()
                 }
                 rtc = call
                 call.start(ice)
@@ -246,6 +247,24 @@ class CallViewModel(private val api: ApiClient) : ViewModel() {
                     // نحاول تاني في الدورة الجاية
                 }
             }
+        }
+    }
+
+    private var restartAttempts = 0
+
+    fun switchCamera() {
+        rtc?.switchCamera { ok ->
+            if (!ok) notice = "مش قادر أبدّل الكاميرا على الجهاز ده."
+        }
+    }
+
+    private fun tryIceRestart() {
+        if (restartAttempts >= 3) return
+        val id = callId ?: return
+        restartAttempts += 1
+        status = "بنحاول نرجّع الاتصال..."
+        rtc?.restartIce { offer ->
+            viewModelScope.launch { runCatching { api.postSignal(id, "offer", offer) } }
         }
     }
 

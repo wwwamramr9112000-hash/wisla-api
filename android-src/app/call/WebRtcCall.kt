@@ -238,4 +238,31 @@ class WebRtcCall(private val context: Context) {
         pc = null
         factory = null
     }
+
+    /** تبديل الكاميرا الأمامية/الخلفية. */
+    fun switchCamera(onDone: (Boolean) -> Unit) {
+        val cam = capturer ?: return onDone(false)
+        cam.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontFacing: Boolean) = onDone(true)
+            override fun onCameraSwitchError(errorDescription: String?) = onDone(false)
+        })
+    }
+
+    /** إعادة تشغيل ICE لو الاتصال ضعف — بيبعت offer جديد. */
+    fun restartIce(onSdp: (JSONObject) -> Unit) {
+        val pc = pc ?: return
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        pc.createOffer(object : SdpObserver {
+            override fun onCreateSuccess(sdp: SessionDescription) {
+                pc.setLocalDescription(noop, sdp)
+                onSdp(JSONObject().put("type", sdp.type.canonicalForm()).put("sdp", sdp.description).put("iceRestart", true))
+            }
+            override fun onSetSuccess() {}
+            override fun onCreateFailure(p0: String?) {}
+            override fun onSetFailure(p0: String?) {}
+        }, constraints)
+    }
+
 }

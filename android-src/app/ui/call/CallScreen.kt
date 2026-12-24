@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -142,6 +143,12 @@ fun CallScreen(vm: CallViewModel, onClose: () -> Unit) {
                 modifier = Modifier.size(56.dp).clip(CircleShape).background(Color(0xFF1C2430))
             ) {
                 Icon(if (vm.cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff, contentDescription = "الكاميرا", tint = TextMain)
+            }
+            IconButton(
+                onClick = { vm.switchCamera() },
+                modifier = Modifier.size(56.dp).clip(CircleShape).background(Color(0xFF1C2430))
+            ) {
+                Icon(Icons.Filled.Cameraswitch, contentDescription = "تبديل الكاميرا", tint = TextMain)
             }
             IconButton(
                 onClick = { vm.next() },
