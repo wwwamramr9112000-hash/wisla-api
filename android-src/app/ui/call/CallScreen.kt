@@ -161,3 +161,33 @@ fun CallScreen(vm: CallViewModel, onClose: () -> Unit) {
         }
     }
 }
+
+@Composable
+fun IncomingCallScreen(vm: CallViewModel) {
+    val inc = vm.incoming ?: return
+    Box(
+        Modifier.fillMaxSize().background(Color(0xFF0B0F14)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("مكالمة فيديو واردة", color = TextMain, fontSize = 15.sp)
+            Text(inc.fromName, color = TextMain, fontSize = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text("لما تقبل، الكاميرا والمايك هيشتغلوا", color = Color(0xFF9AA4B2), fontSize = 13.sp)
+            Row(
+                Modifier.padding(top = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                IconButton(
+                    onClick = { vm.declineIncoming() },
+                    modifier = Modifier.size(66.dp).clip(CircleShape),
+                    colors = IconButtonDefaults.iconButtonColors(containerColor = Danger)
+                ) { Icon(Icons.Filled.CallEnd, contentDescription = "رفض", tint = Color.White) }
+                IconButton(
+                    onClick = { vm.acceptIncoming() },
+                    modifier = Modifier.size(66.dp).clip(CircleShape),
+                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color(0xFF2ED3B7))
+                ) { Icon(Icons.Filled.Videocam, contentDescription = "قبول", tint = Color(0xFF06231E)) }
+            }
+        }
+    }
+}

@@ -726,6 +726,25 @@ route('POST', '/api/calls/random', async (req, env) => {
   return json({ call: { id, kind: 'random', status: 'waiting', role: 'caller', peerId: null, updatedAt: now }, matched: false }, 201);
 });
 
+route('GET', '/api/calls/incoming', async (req, env) => {
+  const me = await currentUser(req, env);
+  const since = new Date(Date.now() - 90000).toISOString();
+  const row = await env.DB.prepare(
+    "SELECT * FROM calls WHERE b_id = ? AND status = 'ringing' AND created_at > ? ORDER BY created_at DESC LIMIT 1"
+  ).bind(me.id, since).first();
+  if (!row) return json({ call: null });
+  const caller = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(row.a_id).first();
+  return json({
+    call: {
+      id: row.id,
+      kind: row.kind,
+      fromId: row.a_id,
+      fromName: (caller && caller.name) || 'مستخدم',
+      createdAt: row.created_at,
+    },
+  });
+});
+
 route('GET', '/api/calls/:id', async (req, env, params) => {
   const me = await currentUser(req, env);
   const row = await callParticipant(env, params.id, me.id);

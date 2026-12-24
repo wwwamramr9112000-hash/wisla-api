@@ -17,6 +17,8 @@ import org.json.JSONObject
 import org.webrtc.SurfaceViewRenderer
 
 /** مكالمة فيديو ١:١: إدارة الإشارات + الوسائط + حالة الشاشة. */
+data class IncomingCall(val id: String, val fromId: String, val fromName: String)
+
 class CallViewModel(private val api: ApiClient) : ViewModel() {
 
     var active by mutableStateOf(false)
@@ -38,9 +40,43 @@ class CallViewModel(private val api: ApiClient) : ViewModel() {
     var notice by mutableStateOf<String?>(null)
         private set
 
+    var incoming by mutableStateOf<IncomingCall?>(null)
+    private var watch: Job? = null
     private var rtc: WebRtcCall? = null
     private var poll: Job? = null
     private var lastSignalAt = ""
+
+    /** بيراقب المكالمات الداخلة طول ما المستخدم فاتح التطبيق. */
+    fun startWatching() {
+        if (watch != null) return
+        watch = viewModelScope.launch {
+            while (isActive) {
+                delay(4000)
+                if (active || incoming != null) continue
+                runCatching { api.incomingCall() }.onSuccess { inc ->
+                    if (inc != null) incoming = IncomingCall(inc.first, inc.second, inc.third)
+                }
+            }
+        }
+    }
+
+    fun acceptIncoming() {
+        val inc = incoming ?: return
+        incoming = null
+        peerId = inc.fromId
+        peerName = inc.fromName
+        viewModelScope.launch {
+            runCatching { api.answerCall(inc.id, true) }
+                .onSuccess { begin(inc.id, inc.fromName, "callee"); status = "متصل" }
+                .onFailure { error = it.message ?: "مش قادر أرد على المكالمة." }
+        }
+    }
+
+    fun declineIncoming() {
+        val inc = incoming ?: return
+        incoming = null
+        viewModelScope.launch { runCatching { api.answerCall(inc.id, false) } }
+    }
 
     fun clearError() {
         error = null
@@ -185,6 +221,9 @@ class CallViewModel(private val api: ApiClient) : ViewModel() {
                     if (statusText == "active" && role == "caller" && status.contains("بيرن")) status = "متصل"
                     for (signal in state.second) {
                         lastSignalAt = signal.optString("createdAt")
+                        // السيرفر بيرجّع إشارات الطرفين — نطبّق بس اللي جاية من الطرف التاني
+                        val from = signal.optString("from")
+                        if (from.isNotBlank() && peerId != null && from != peerId) continue
                         val payload = runCatching { JSONObject(signal.optString("payload")) }.getOrElse { JSONObject() }
                         when (signal.optString("kind")) {
                             "offer" -> {

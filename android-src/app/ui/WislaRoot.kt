@@ -32,6 +32,7 @@ import com.wisla.app.data.Me
 import com.wisla.app.ui.auth.AuthScreen
 import com.wisla.app.ui.auth.ConsentScreen
 import com.wisla.app.ui.call.CallScreen
+import com.wisla.app.ui.call.IncomingCallScreen
 import com.wisla.app.ui.chat.ChatThreadScreen
 import com.wisla.app.ui.chat.ChatsListScreen
 import com.wisla.app.ui.discover.DiscoverScreen
@@ -109,6 +110,7 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
     var inRoom by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        callVm.startWatching()
         discoverVm.search()
         withContext(Dispatchers.IO) { PushRegistrar.ensureRegistered(AppGraph.appContext) }
     }
@@ -136,6 +138,8 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
         Box(Modifier.fillMaxSize().padding(padding)) {
             if (callVm.active) {
                 CallScreen(callVm) { }
+            } else if (callVm.incoming != null) {
+                IncomingCallScreen(callVm)
             }
             when {
                 inRoom -> RoomScreen(roomsVm) { inRoom = false }
