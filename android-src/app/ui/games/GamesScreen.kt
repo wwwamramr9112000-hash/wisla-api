@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -52,7 +53,7 @@ private val GAMES = listOf(
     GameTile("snake", "السلم والثعبان", "🐍", Color(0xFF2E6B3A), true, "أونلاين"),
     GameTile("candy", "تحدي الكاندي", "🍬", Color(0xFF7B2E6B), false),
     GameTile("pool", "البلياردو", "🎱", Color(0xFF2B4A6B), false),
-    GameTile("domino", "دومينو", "🁣", Color(0xFF4A4A6B), false)
+    GameTile("domino", "دومينو", "🁣", Color(0xFF4A4A6B), true, "أونلاين")
 )
 
 @Composable
@@ -60,6 +61,10 @@ fun GamesScreen(myName: String = "لاعب") {
     var open by remember { mutableStateOf<String?>(null) }
     if (open == "xo") {
         XoScreen(onBack = { open = null }, myName = myName)
+        return
+    }
+    if (open == "domino") {
+        DominoScreen(myName = myName, onBack = { open = null })
         return
     }
     if (open == "ludo") {
@@ -732,6 +737,194 @@ private fun LudoScreen(myName: String, onBack: () -> Unit) {
                 color = if (i == mySeat) LUDO_COLORS[i % 4] else TextMain,
                 fontSize = 12.5.sp
             )
+        }
+        if (note.isNotBlank()) Text(note, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/* ------------------------------------------------ دومينو (أونلاين ٢–٤) */
+
+private data class DominoTile(val a: Int, val b: Int)
+private data class DominoPlayerInfo(val name: String, val count: Int)
+
+@Composable
+private fun DominoScreen(myName: String, onBack: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var joined by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    var hand by remember { mutableStateOf<List<DominoTile>>(emptyList()) }
+    var board by remember { mutableStateOf<List<DominoTile>>(emptyList()) }
+    var leftEnd by remember { mutableStateOf(-1) }
+    var rightEnd by remember { mutableStateOf(-1) }
+    var players by remember { mutableStateOf<List<DominoPlayerInfo>>(emptyList()) }
+    var turn by remember { mutableStateOf(0) }
+    var mySeat by remember { mutableStateOf(0) }
+    var boneyard by remember { mutableStateOf(0) }
+    var winner by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var ws by remember { mutableStateOf<okhttp3.WebSocket?>(null) }
+    val client = remember { okhttp3.OkHttpClient.Builder().pingInterval(20, java.util.concurrent.TimeUnit.SECONDS).build() }
+
+    fun connect(c: String) {
+        val url = "wss://wisla-rooms.amramr9112000.workers.dev/ws/domino?code=" + c + "&name=" + java.net.URLEncoder.encode(myName, "UTF-8")
+        ws = client.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                val m = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
+                when (m.optString("t")) {
+                    "state" -> {
+                        started = m.optBoolean("started")
+                        mySeat = m.optInt("you")
+                        turn = m.optInt("turn")
+                        boneyard = m.optInt("boneyard")
+                        winner = m.optString("winner").takeIf { it.isNotBlank() && it != "null" } ?: ""
+                        leftEnd = if (m.isNull("left")) -1 else m.optInt("left")
+                        rightEnd = if (m.isNull("right")) -1 else m.optInt("right")
+                        val hArr = m.optJSONArray("hand")
+                        val h = ArrayList<DominoTile>()
+                        if (hArr != null) for (i in 0 until hArr.length()) {
+                            val o = hArr.optJSONObject(i) ?: continue
+                            h.add(DominoTile(o.optInt("a"), o.optInt("b")))
+                        }
+                        hand = h
+                        val bArr = m.optJSONArray("board")
+                        val bList = ArrayList<DominoTile>()
+                        if (bArr != null) for (i in 0 until bArr.length()) {
+                            val o = bArr.optJSONObject(i) ?: continue
+                            bList.add(DominoTile(o.optInt("a"), o.optInt("b")))
+                        }
+                        board = bList
+                        val pArr = m.optJSONArray("players")
+                        val pl = ArrayList<DominoPlayerInfo>()
+                        if (pArr != null) for (i in 0 until pArr.length()) {
+                            val o = pArr.optJSONObject(i) ?: continue
+                            pl.add(DominoPlayerInfo(o.optString("name"), o.optInt("count")))
+                        }
+                        players = pl
+                        joined = true
+                    }
+                    "full", "error" -> note = m.optString("message")
+                }
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { note = "انقطع الاتصال." }
+        })
+    }
+
+    fun playTile(i: Int) {
+        val t = hand.getOrNull(i) ?: return
+        if (board.isEmpty()) { ws?.send("{\"t\":\"play\",\"tile\":" + i + ",\"end\":\"right\"}"); return }
+        val fitsRight = t.a == rightEnd || t.b == rightEnd
+        val fitsLeft = t.a == leftEnd || t.b == leftEnd
+        val end = when {
+            fitsRight && fitsLeft -> "right"
+            fitsRight -> "right"
+            fitsLeft -> "left"
+            else -> null
+        }
+        if (end == null) { note = "الحجر ده مش راكب على أي طرف."; return }
+        ws?.send("{\"t\":\"play\",\"tile\":" + i + ",\"end\":\"" + end + "\"}")
+    }
+
+    Column(Modifier.fillMaxSize().background(Background).verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { runCatching { ws?.close(1000, "bye") }; ws = null; onBack() }) { Text("↩", color = TextMuted, fontSize = 20.sp) }
+            Text("دومينو", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (joined) Text("كود " + code, color = Teal, fontSize = 12.sp)
+        }
+        if (!joined) {
+            Text("٢–٤ لاعبين. الحساب كله على السيرفر.", color = TextMuted, fontSize = 12.5.sp)
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.OutlinedTextField(
+                value = code, onValueChange = { code = it.filter { c -> c.isLetterOrDigit() }.take(8) },
+                label = { Text("كود اللعبة") }, modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { if (code.length >= 3) connect(code) else note = "الكود قصير." },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = RoundedCornerShape(12.dp)
+            ) { Text("دخول", color = Color(0xFF06231E), fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { code = (1000..9999).random().toString(); connect(code) },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh), shape = RoundedCornerShape(12.dp)
+            ) { Text("اعمل لعبة جديدة", color = TextMain) }
+            if (note.isNotBlank()) Text(note, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            return@Column
+        }
+
+        if (!started) {
+            Text("اللاعبين: " + players.joinToString("، ") { it.name }, color = TextMain, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { ws?.send("{\"t\":\"start\"}") },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = RoundedCornerShape(12.dp)
+            ) { Text("ابدأ اللعب", color = Color(0xFF06231E), fontWeight = FontWeight.Bold) }
+            Text("محتاجين لاعب تاني على الأقل (٢–٤).", color = TextMuted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp))
+            return@Column
+        }
+
+        Text(
+            when {
+                winner.isNotBlank() -> "الفايز: " + winner + " 🎉"
+                turn == mySeat -> "دورك"
+                else -> "مستني " + (players.getOrNull(turn)?.name ?: "")
+            },
+            color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold
+        )
+        Text("المخزن: " + boneyard + " حجر · الطرفين: " + (if (leftEnd < 0) "-" else leftEnd.toString()) + " | " + (if (rightEnd < 0) "-" else rightEnd.toString()), color = TextMuted, fontSize = 11.5.sp)
+        Spacer(Modifier.height(8.dp))
+
+        // سلسلة الطاولة
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (board.isEmpty()) Text("الطاولة فاضية — العب أول حجر.", color = TextMuted, fontSize = 12.sp)
+            board.forEach { t ->
+                Column(
+                    Modifier.background(Surface, RoundedCornerShape(8.dp)).border(1.dp, SurfaceHigh, RoundedCornerShape(8.dp)).padding(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(t.a.toString(), color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("—", color = TextMuted, fontSize = 10.sp)
+                    Text(t.b.toString(), color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text("أحجارك (" + hand.size + "):", color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            hand.forEachIndexed { i, t ->
+                Row(
+                    Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(10.dp))
+                        .border(1.dp, SurfaceHigh, RoundedCornerShape(10.dp))
+                        .clickable { playTile(i) }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("[" + t.a + " | " + t.b + "]", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("العب", color = Teal, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { ws?.send("{\"t\":\"draw\"}") },
+                modifier = Modifier.weight(1f).height(44.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh), shape = RoundedCornerShape(12.dp)
+            ) { Text("اسحب حجر", color = TextMain) }
+            Button(
+                onClick = { ws?.send("{\"t\":\"restart\"}") },
+                modifier = Modifier.weight(1f).height(44.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh), shape = RoundedCornerShape(12.dp)
+            ) { Text("لعبة جديدة", color = TextMain) }
+        }
+        Spacer(Modifier.height(6.dp))
+        players.forEachIndexed { i, p ->
+            Text((i + 1).toString() + ". " + p.name + " — " + p.count + " حجر" + (if (i == turn && winner.isEmpty()) "  ◀ دوره" else ""),
+                color = if (i == mySeat) Teal else TextMain, fontSize = 12.sp)
         }
         if (note.isNotBlank()) Text(note, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
     }
