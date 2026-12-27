@@ -1,11 +1,16 @@
 package com.wisla.app.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Public
+import com.wisla.app.ui.games.GamesScreen
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -90,15 +96,16 @@ fun WislaRoot() {
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
-    Discover("اكتشاف", Icons.Filled.Explore),
-    Rooms("الغرف", Icons.Filled.Mic),
-    Chats("المحادثات", Icons.Filled.Chat),
-    Profile("حسابي", Icons.Filled.Person)
+    Games("ألعاب", Icons.Filled.SportsEsports),
+    Party("حفلة", Icons.Filled.Mic),
+    Posts("المنشورات", Icons.Filled.Public),
+    Chats("رسائل", Icons.Filled.Chat),
+    Profile("أنت", Icons.Filled.Person)
 }
 
 @Composable
 private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
-    var tab by remember { mutableStateOf(Tab.Discover) }
+    var tab by remember { mutableStateOf(Tab.Games) }
     var openConversationId by remember { mutableStateOf<String?>(null) }
     var openPeerName by remember { mutableStateOf<String?>(null) }
     var openPeerId by remember { mutableStateOf<String?>(null) }
@@ -147,20 +154,9 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
                     openConversationId = null
                     openPeerName = null
                 }
-                tab == Tab.Discover -> DiscoverScreen(
-                    discoverVm,
-                    onStartChat = { peerId, name ->
-                        discoverVm.startConversation(peerId) { conversationId ->
-                            openPeerName = name
-                            openPeerId = peerId
-                            openConversationId = conversationId
-                            tab = Tab.Chats
-                        }
-                    },
-                    onCall = { peerId, name -> callVm.startInvite(peerId, name) },
-                    onRandomCall = { callVm.startRandom() }
-                )
-                tab == Tab.Rooms -> RoomsListScreen(roomsVm) { inRoom = true }
+                tab == Tab.Games -> GamesScreen(myName = me.user.name.ifBlank { "لاعب" })
+                tab == Tab.Posts -> PostsPlaceholder()
+                tab == Tab.Party -> RoomsListScreen(roomsVm) { inRoom = true }
                 tab == Tab.Chats -> ChatsListScreen(chatVm) { conversation ->
                     openPeerName = conversation.peerName
                     openPeerId = conversation.peerId
@@ -168,6 +164,16 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
                 }
                 else -> ProfileScreen(sessionVm, me)
             }
+        }
+    }
+}
+
+@Composable
+private fun PostsPlaceholder() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("المنشورات", color = com.wisla.app.ui.theme.TextMain, fontSize = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text("قريبًا — فيدي وشير من المستخدمين", color = com.wisla.app.ui.theme.TextMuted, fontSize = 13.sp)
         }
     }
 }
