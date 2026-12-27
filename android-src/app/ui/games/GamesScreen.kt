@@ -546,7 +546,11 @@ private fun tokenCell(seat: Int, steps: Int, idx: Int): Pair<Float, Float> {
         val dy = if (idx < 2) 1.6f else 3.6f
         return (base.first + dx) to (base.second + dy)
     }
-    if (steps >= 56) return 7.0f to 7.0f
+    if (steps >= 56) {
+        val spread = listOf(-0.28f to -0.28f, 0.28f to -0.28f, -0.28f to 0.28f, 0.28f to 0.28f)
+        val o = spread[idx % 4]
+        return (7.5f + o.first) to (7.5f + o.second)
+    }
     if (steps >= 51) {
         val c = LUDO_HOME[seat % 4][steps - 51]
         return c.first.toFloat() to c.second.toFloat()
@@ -563,7 +567,7 @@ private fun LudoBoard(players: List<LudoPlayer>) {
         for (seat in 0 until 4) {
             val b = LUDO_YARD[seat]
             drawRect(
-                LUDO_COLORS[seat].copy(alpha = 0.22f),
+                LUDO_COLORS[seat].copy(alpha = 0.30f),
                 topLeft = androidx.compose.ui.geometry.Offset(b.first * cell, b.second * cell),
                 size = androidx.compose.ui.geometry.Size(6 * cell, 6 * cell)
             )
