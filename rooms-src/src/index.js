@@ -27,6 +27,11 @@ function blockedText(text) {
   return null;
 }
 
+const SNAKES = {
+  4: 14, 9: 31, 17: 7, 20: 38, 28: 84, 40: 59, 51: 67, 54: 34, 62: 19, 63: 81, 64: 60,
+  71: 91, 87: 24, 93: 73, 95: 75, 99: 78
+};
+
 function winnerOfBoard(b) {
   const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
   for (const l of lines) {
@@ -112,6 +117,8 @@ export class Room {
     if (url.pathname === '/ws/match') return this.handleMatch(request, url);
 
     if (url.pathname === '/ws/game') return this.handleGame(request, url);
+
+    if (url.pathname === '/ws/snake') return this.handleSnake(request, url);
 
     if (url.pathname === '/ws') return this.handleSocket(request, url);
 
@@ -375,6 +382,72 @@ export class Room {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+
+
+  async handleSnake(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.sconns) this.sconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+    let g = this.snake || null;
+    if (!g) { g = { players: [], turn: 0, lastRoll: 0, winner: null }; this.snake = g; }
+    if (g.players.length >= 4) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'الغرفة مليانة — ٤ لاعبين بالكتير.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const seat = g.players.length;
+    g.players.push({ id: me.id, name, pos: 0 });
+    this.sconns.set(server, { ...me, seat });
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const broadcast = () => {
+      for (const entry of this.sconns.entries()) {
+        send(entry[0], { t: 'state', players: g.players, turn: g.turn, lastRoll: g.lastRoll, winner: g.winner, you: entry[1].seat });
+      }
+    };
+    broadcast();
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.sconns.get(server);
+      if (!who) return;
+      if (m.t === 'roll') {
+        if (g.winner) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        if (g.players.length < 2) { send(server, { t: 'error', message: 'مستنيين لاعب تاني يدخل.' }); return; }
+        const roll = 1 + Math.floor(Math.random() * 6);
+        g.lastRoll = roll;
+        const p = g.players[who.seat];
+        let pos = p.pos + roll;
+        if (pos > 100) pos = p.pos;
+        const jump = SNAKES[pos];
+        if (jump) pos = jump;
+        p.pos = pos;
+        if (pos === 100) g.winner = p.name;
+        g.turn = (g.turn + 1) % g.players.length;
+        broadcast();
+      } else if (m.t === 'restart') {
+        for (const p of g.players) p.pos = 0;
+        g.turn = 0; g.lastRoll = 0; g.winner = null;
+        broadcast();
+      }
+    });
+    const drop = () => {
+      const who = this.sconns.get(server);
+      if (!who) return;
+      this.sconns.delete(server);
+      if (this.snake) {
+        this.snake.players = this.snake.players.filter((p) => p.id !== who.id);
+        if (this.snake.turn >= this.snake.players.length) this.snake.turn = 0;
+        for (const entry of this.sconns.entries()) send(entry[0], { t: 'state', players: this.snake.players, turn: this.snake.turn, lastRoll: this.snake.lastRoll, winner: this.snake.winner, you: entry[1].seat });
+      }
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    return new Response(null, { status: 101, webSocket: client });
+  }
 
   async handleGame(request, url) {
     if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
@@ -1347,6 +1420,11 @@ async function handleRequest(request, env) {
     if (url.pathname === '/ws/game') {
       const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
       return env.ROOM.get(env.ROOM.idFromName('game:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/snake') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('snake:' + code)).fetch(request);
     }
 
     if (url.pathname === '/api/rooms' && request.method === 'GET') {

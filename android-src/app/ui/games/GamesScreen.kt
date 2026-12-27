@@ -47,7 +47,7 @@ private data class GameTile(val id: String, val title: String, val emoji: String
 private val GAMES = listOf(
     GameTile("xo", "إكس-أو", "⭕", Color(0xFF2E7D6B), true, "جديد"),
     GameTile("ludo", "لودو", "🎲", Color(0xFF8A5A2B), false),
-    GameTile("snake", "السلم والثعبان", "🐍", Color(0xFF2E6B3A), false, "جديد"),
+    GameTile("snake", "السلم والثعبان", "🐍", Color(0xFF2E6B3A), true, "أونلاين"),
     GameTile("candy", "تحدي الكاندي", "🍬", Color(0xFF7B2E6B), false),
     GameTile("pool", "البلياردو", "🎱", Color(0xFF2B4A6B), false),
     GameTile("domino", "دومينو", "🁣", Color(0xFF4A4A6B), false)
@@ -58,6 +58,10 @@ fun GamesScreen(myName: String = "لاعب") {
     var open by remember { mutableStateOf<String?>(null) }
     if (open == "xo") {
         XoScreen(onBack = { open = null }, myName = myName)
+        return
+    }
+    if (open == "snake") {
+        SnakeScreen(myName = myName, onBack = { open = null })
         return
     }
     LazyColumn(Modifier.fillMaxSize().background(Background).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -352,6 +356,153 @@ private fun OnlineXoBoard(myName: String, onExit: () -> Unit) {
             ) { Text("لعبة جديدة", color = TextMain) }
             Button(
                 onClick = { runCatching { ws?.close(1000, "bye") }; ws = null; joined = false; onExit() },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = Danger),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("خروج", color = Color.White) }
+        }
+    }
+}
+
+/* ------------------------------------------------ السلم والثعبان (أونلاين) */
+
+private data class SnakePlayer(val name: String, val pos: Int)
+
+@Composable
+private fun SnakeScreen(myName: String, onBack: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var joined by remember { mutableStateOf(false) }
+    var players by remember { mutableStateOf<List<SnakePlayer>>(emptyList()) }
+    var turn by remember { mutableStateOf(0) }
+    var lastRoll by remember { mutableStateOf(0) }
+    var winner by remember { mutableStateOf("") }
+    var mySeat by remember { mutableStateOf(0) }
+    var note by remember { mutableStateOf("") }
+    var ws by remember { mutableStateOf<okhttp3.WebSocket?>(null) }
+    val client = remember { okhttp3.OkHttpClient.Builder().pingInterval(20, java.util.concurrent.TimeUnit.SECONDS).build() }
+
+    fun connect(c: String) {
+        val url = "wss://wisla-rooms.amramr9112000.workers.dev/ws/snake?code=" + c + "&name=" + java.net.URLEncoder.encode(myName, "UTF-8")
+        ws = client.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                val m = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
+                when (m.optString("t")) {
+                    "state" -> {
+                        val arr = m.optJSONArray("players")
+                        val list = ArrayList<SnakePlayer>()
+                        if (arr != null) for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            list.add(SnakePlayer(o.optString("name"), o.optInt("pos")))
+                        }
+                        players = list
+                        turn = m.optInt("turn")
+                        lastRoll = m.optInt("lastRoll")
+                        winner = m.optString("winner").takeIf { it.isNotBlank() && it != "null" } ?: ""
+                        mySeat = m.optInt("you")
+                        joined = true
+                    }
+                    "full", "error" -> note = m.optString("message")
+                }
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { note = "انقطع الاتصال." }
+        })
+    }
+
+    Column(Modifier.fillMaxSize().background(Background).padding(14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { runCatching { ws?.close(1000, "bye") }; ws = null; onBack() }) { Text("↩", color = TextMuted, fontSize = 20.sp) }
+            Text("السلم والثعبان", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        }
+        if (!joined) {
+            Text("العب مع أصحابك بكود (٢–٤ لاعبين)", color = TextMuted, fontSize = 12.5.sp)
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.OutlinedTextField(
+                value = code,
+                onValueChange = { code = it.filter { c -> c.isLetterOrDigit() }.take(8) },
+                label = { Text("كود اللعبة") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { if (code.length >= 3) connect(code) else note = "الكود قصير." },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Teal),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("دخول", color = Color(0xFF06231E), fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { code = (1000..9999).random().toString(); connect(code) },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("اعمل لعبة جديدة", color = TextMain) }
+            if (note.isNotBlank()) Text(note, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            return
+        }
+
+        Text("الكود: " + code + " · " + players.size + " لاعبين", color = Teal, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        players.forEachIndexed { i, p ->
+            Text(
+                (i + 1).toString() + ". " + p.name + " — خانة " + p.pos + (if (i == turn && winner.isEmpty()) "  ◀ دوره" else ""),
+                color = if (i == mySeat) Teal else TextMain,
+                fontSize = 13.sp
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            when {
+                winner.isNotBlank() -> "الفايز: " + winner + " 🎉"
+                players.size < 2 -> "مستنيين لاعب تاني..."
+                turn == mySeat -> "دورك — ارمي النرد"
+                else -> "مستني دور " + (players.getOrNull(turn)?.name ?: "")
+            },
+            color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold
+        )
+        if (lastRoll > 0) Text("آخر رمية: " + lastRoll, color = TextMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { ws?.send("{\"t\":\"roll\"}") },
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = if (turn == mySeat && winner.isBlank()) Teal else SurfaceHigh),
+            shape = RoundedCornerShape(12.dp)
+        ) { Text("🎲 ارمي النرد", color = if (turn == mySeat && winner.isBlank()) Color(0xFF06231E) else TextMuted, fontWeight = FontWeight.Bold) }
+
+        Spacer(Modifier.height(10.dp))
+        // لوحة ١٠×١٠ مصغّرة — كل خانة فيها مين واقف
+        Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (row in 0 until 10) {
+                Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for (col in 0 until 10) {
+                        val n = (9 - row) * 10 + (col + 1)
+                        val here = players.filter { it.pos == n }
+                        Box(
+                            Modifier.weight(1f).fillMaxSize().background(
+                                if (here.isNotEmpty()) Teal.copy(alpha = 0.25f) else Surface,
+                                RoundedCornerShape(4.dp)
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (here.isEmpty()) n.toString() else here.joinToString("") { p -> (players.indexOf(p) + 1).toString() },
+                                color = if (here.isEmpty()) TextMuted else TextMain,
+                                fontSize = 9.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { ws?.send("{\"t\":\"restart\"}") },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("لعبة جديدة", color = TextMain) }
+            Button(
+                onClick = { runCatching { ws?.close(1000, "bye") }; ws = null; joined = false; onBack() },
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = Danger),
                 shape = RoundedCornerShape(12.dp)
