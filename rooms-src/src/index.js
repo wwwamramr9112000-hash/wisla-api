@@ -27,6 +27,28 @@ function blockedText(text) {
   return null;
 }
 
+
+const SAFE_CELLS = [0, 8, 13, 21, 26, 34, 39, 47];
+const START_OFFSET = [0, 13, 26, 39];
+
+/** خانة المسار المطلقة (0..51) للحجر، أو null لو الحجر في البيت/الملعب. */
+function absCell(seat, steps) {
+  if (steps < 0 || steps > 50) return null;
+  return (START_OFFSET[seat % 4] + steps) % 52;
+}
+
+/** الحجرات اللي اللاعب يقدر يحرّكها بالرمية الحالية. */
+function legalMoves(player, dice) {
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const cur = player.tokens[i];
+    if (cur === 56) continue;
+    if (cur < 0) { if (dice === 6) out.push(i); continue; }
+    if (cur + dice <= 56) out.push(i);
+  }
+  return out;
+}
+
 const SNAKES = {
   4: 14, 9: 31, 17: 7, 20: 38, 28: 84, 40: 59, 51: 67, 54: 34, 62: 19, 63: 81, 64: 60,
   71: 91, 87: 24, 93: 73, 95: 75, 99: 78
@@ -119,6 +141,8 @@ export class Room {
     if (url.pathname === '/ws/game') return this.handleGame(request, url);
 
     if (url.pathname === '/ws/snake') return this.handleSnake(request, url);
+
+    if (url.pathname === '/ws/ludo') return this.handleLudo(request, url);
 
     if (url.pathname === '/ws') return this.handleSocket(request, url);
 
@@ -383,6 +407,106 @@ export class Room {
   }
 
 
+
+
+  async handleLudo(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.lconns) this.lconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+    let g = this.ludo || null;
+    if (!g) { g = { players: [], turn: 0, dice: 0, rolled: false, winner: null, log: [] }; this.ludo = g; }
+    if (g.players.length >= 4) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'اللعبة مليانة — ٤ لاعبين بالكتير.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const seat = g.players.length;
+    g.players.push({ id: me.id, name, seat, tokens: [-1, -1, -1, -1], home: 0 });
+    this.lconns.set(server, { ...me, seat });
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const snapshot = (ws, extra) => send(ws, Object.assign({ t: 'state', players: g.players, turn: g.turn, dice: g.dice, rolled: g.rolled, winner: g.winner, you: (this.lconns.get(ws) || {}).seat, log: g.log.slice(-6) }, extra || {}));
+    const broadcast = () => { for (const ws of this.lconns.keys()) snapshot(ws); };
+    broadcast();
+
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.lconns.get(server);
+      if (!who) return;
+      if (m.t === 'roll') {
+        if (g.winner) return;
+        if (g.players.length < 2) { send(server, { t: 'error', message: 'مستنيين لاعب تاني يدخل.' }); return; }
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        if (g.rolled) { send(server, { t: 'error', message: 'ارمى مرة واحدة في الدور.' }); return; }
+        g.dice = 1 + Math.floor(Math.random() * 6);
+        g.rolled = true;
+        const p = g.players[who.seat];
+        const legal = legalMoves(p, g.dice);
+        if (legal.length === 0) {
+          g.log.push(p.name + ' رمى ' + g.dice + ' — مفيش حركة');
+          g.rolled = false;
+          g.dice = 0;
+          g.turn = (g.turn + 1) % g.players.length;
+        }
+        broadcast();
+      } else if (m.t === 'move') {
+        if (g.winner || !g.rolled) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        const idx = Number(m.token);
+        const p = g.players[who.seat];
+        if (!(idx >= 0 && idx < 4)) return;
+        if (!legalMoves(p, g.dice).includes(idx)) { send(server, { t: 'error', message: 'الحركة دي مش مسموحة.' }); return; }
+        const cur = p.tokens[idx];
+        p.tokens[idx] = (cur < 0) ? 0 : cur + g.dice;
+        if (p.tokens[idx] === 56) { p.home += 1; g.log.push(p.name + ' وصّل حجر للبيت'); }
+        // أكل: لو الحجر على المسار وبعد خطوات، نشوف لو فيه خصم في نفس الخانة
+        const abs = absCell(p.seat, p.tokens[idx]);
+        if (abs !== null && !SAFE_CELLS.includes(abs)) {
+          for (const other of g.players) {
+            if (other.seat === p.seat) continue;
+            for (let t = 0; t < 4; t++) {
+              const oAbs = absCell(other.seat, other.tokens[t]);
+              if (oAbs !== null && oAbs === abs) {
+                other.tokens[t] = -1;
+                g.log.push(p.name + ' أكل حجر ' + other.name);
+              }
+            }
+          }
+        }
+        g.log.push(p.name + ' رمى ' + g.dice + ' وحرّك حجر ' + (idx + 1));
+        if (p.home >= 4) { g.winner = p.name; }
+        g.rolled = false;
+        const extra = g.dice === 6 && !g.winner;
+        g.dice = 0;
+        if (!extra) g.turn = (g.turn + 1) % g.players.length;
+        broadcast();
+      } else if (m.t === 'restart') {
+        for (const p of g.players) { p.tokens = [-1, -1, -1, -1]; p.home = 0; }
+        g.turn = 0; g.dice = 0; g.rolled = false; g.winner = null; g.log = [];
+        broadcast();
+      }
+    });
+    const drop = () => {
+      const who = this.lconns.get(server);
+      if (!who) return;
+      this.lconns.delete(server);
+      if (this.ludo) {
+        this.ludo.players = this.ludo.players.filter((p) => p.id !== who.id);
+        this.ludo.players.forEach((p, i) => { p.seat = i; });
+        if (this.ludo.turn >= this.ludo.players.length) this.ludo.turn = 0;
+        for (const ws of this.lconns.keys()) {
+          const seatNow = (this.lconns.get(ws) || {}).seat;
+          send(ws, { t: 'state', players: this.ludo.players, turn: this.ludo.turn, dice: this.ludo.dice, rolled: this.ludo.rolled, winner: this.ludo.winner, you: seatNow, log: this.ludo.log.slice(-6) });
+        }
+      }
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    return new Response(null, { status: 101, webSocket: client });
+  }
 
   async handleSnake(request, url) {
     if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
@@ -1420,6 +1544,11 @@ async function handleRequest(request, env) {
     if (url.pathname === '/ws/game') {
       const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
       return env.ROOM.get(env.ROOM.idFromName('game:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/ludo') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('ludo:' + code)).fetch(request);
     }
 
     if (url.pathname === '/ws/snake') {

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -46,7 +48,7 @@ private data class GameTile(val id: String, val title: String, val emoji: String
 
 private val GAMES = listOf(
     GameTile("xo", "إكس-أو", "⭕", Color(0xFF2E7D6B), true, "جديد"),
-    GameTile("ludo", "لودو", "🎲", Color(0xFF8A5A2B), false),
+    GameTile("ludo", "لودو", "🎲", Color(0xFF8A5A2B), true, "أونلاين"),
     GameTile("snake", "السلم والثعبان", "🐍", Color(0xFF2E6B3A), true, "أونلاين"),
     GameTile("candy", "تحدي الكاندي", "🍬", Color(0xFF7B2E6B), false),
     GameTile("pool", "البلياردو", "🎱", Color(0xFF2B4A6B), false),
@@ -58,6 +60,10 @@ fun GamesScreen(myName: String = "لاعب") {
     var open by remember { mutableStateOf<String?>(null) }
     if (open == "xo") {
         XoScreen(onBack = { open = null }, myName = myName)
+        return
+    }
+    if (open == "ludo") {
+        LudoScreen(myName = myName, onBack = { open = null })
         return
     }
     if (open == "snake") {
@@ -508,5 +514,221 @@ private fun SnakeScreen(myName: String, onBack: () -> Unit) {
                 shape = RoundedCornerShape(12.dp)
             ) { Text("خروج", color = Color.White) }
         }
+    }
+}
+
+/* ------------------------------------------------ لودو (أونلاين ٢–٤) */
+
+private data class LudoPlayer(val name: String, val tokens: List<Int>, val home: Int)
+
+private val LUDO_PATH = listOf(
+    6 to 13, 6 to 12, 6 to 11, 6 to 10, 6 to 9, 5 to 8, 4 to 8, 3 to 8, 2 to 8, 1 to 8, 0 to 8,
+    0 to 7, 0 to 6, 1 to 6, 2 to 6, 3 to 6, 4 to 6, 5 to 6, 6 to 5, 6 to 4, 6 to 3, 6 to 2, 6 to 1, 6 to 0,
+    7 to 0, 8 to 0, 8 to 1, 8 to 2, 8 to 3, 8 to 4, 8 to 5, 9 to 6, 10 to 6, 11 to 6, 12 to 6, 13 to 6, 14 to 6,
+    14 to 7, 14 to 8, 13 to 8, 12 to 8, 11 to 8, 10 to 8, 9 to 8, 8 to 9, 8 to 10, 8 to 11, 8 to 12, 8 to 13, 8 to 14,
+    7 to 14, 6 to 14
+)
+
+private val LUDO_HOME = listOf(
+    listOf(7 to 13, 7 to 12, 7 to 11, 7 to 10, 7 to 9),
+    listOf(1 to 7, 2 to 7, 3 to 7, 4 to 7, 5 to 7),
+    listOf(7 to 1, 7 to 2, 7 to 3, 7 to 4, 7 to 5),
+    listOf(13 to 7, 12 to 7, 11 to 7, 10 to 7, 9 to 7)
+)
+
+private val LUDO_YARD = listOf(0 to 9, 0 to 0, 9 to 0, 9 to 9)
+private val LUDO_COLORS = listOf(Color(0xFFE5484D), Color(0xFF2ED3B7), Color(0xFFF5B942), Color(0xFF5B8CFF))
+
+private fun tokenCell(seat: Int, steps: Int, idx: Int): Pair<Float, Float> {
+    if (steps < 0) {
+        val base = LUDO_YARD[seat % 4]
+        val dx = if (idx % 2 == 0) 1.4f else 3.4f
+        val dy = if (idx < 2) 1.6f else 3.6f
+        return (base.first + dx) to (base.second + dy)
+    }
+    if (steps >= 56) return 7.0f to 7.0f
+    if (steps >= 51) {
+        val c = LUDO_HOME[seat % 4][steps - 51]
+        return c.first.toFloat() to c.second.toFloat()
+    }
+    val c = LUDO_PATH[((seat % 4) * 13 + steps) % 52]
+    return c.first.toFloat() to c.second.toFloat()
+}
+
+@Composable
+private fun LudoBoard(players: List<LudoPlayer>) {
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().aspectRatio(1f)) {
+        val cell = size.width / 15f
+        // بيوت اللاعبين
+        for (seat in 0 until 4) {
+            val b = LUDO_YARD[seat]
+            drawRect(
+                LUDO_COLORS[seat].copy(alpha = 0.22f),
+                topLeft = androidx.compose.ui.geometry.Offset(b.first * cell, b.second * cell),
+                size = androidx.compose.ui.geometry.Size(6 * cell, 6 * cell)
+            )
+        }
+        // خانات المسار
+        LUDO_PATH.forEachIndexed { i, c ->
+            val safe = i == 0 || i == 13 || i == 26 || i == 39 || i == 8 || i == 21 || i == 34 || i == 47
+            drawRect(
+                if (safe) Color(0xFF3A4A5E) else Color(0xFF232B3A),
+                topLeft = androidx.compose.ui.geometry.Offset(c.first * cell + 1f, c.second * cell + 1f),
+                size = androidx.compose.ui.geometry.Size(cell - 2f, cell - 2f)
+            )
+        }
+        // ممرات البيت
+        for (seat in 0 until 4) {
+            LUDO_HOME[seat].forEach { c ->
+                drawRect(
+                    LUDO_COLORS[seat].copy(alpha = 0.55f),
+                    topLeft = androidx.compose.ui.geometry.Offset(c.first * cell + 1f, c.second * cell + 1f),
+                    size = androidx.compose.ui.geometry.Size(cell - 2f, cell - 2f)
+                )
+            }
+        }
+        // المركز
+        drawRect(
+            Color(0xFF2ED3B7).copy(alpha = 0.35f),
+            topLeft = androidx.compose.ui.geometry.Offset(6 * cell, 6 * cell),
+            size = androidx.compose.ui.geometry.Size(3 * cell, 3 * cell)
+        )
+        // الأحجار
+        players.forEachIndexed { seat, p ->
+            p.tokens.forEachIndexed { idx, steps ->
+                val (c, r) = tokenCell(seat, steps, idx)
+                val center = androidx.compose.ui.geometry.Offset(c * cell + cell / 2f, r * cell + cell / 2f)
+                drawCircle(Color.Black.copy(alpha = 0.5f), radius = cell * 0.42f, center = center)
+                drawCircle(LUDO_COLORS[seat % 4], radius = cell * 0.34f, center = center)
+                drawCircle(Color.White, radius = cell * 0.12f, center = center)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LudoScreen(myName: String, onBack: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var joined by remember { mutableStateOf(false) }
+    var players by remember { mutableStateOf<List<LudoPlayer>>(emptyList()) }
+    var turn by remember { mutableStateOf(0) }
+    var dice by remember { mutableStateOf(0) }
+    var rolled by remember { mutableStateOf(false) }
+    var winner by remember { mutableStateOf("") }
+    var mySeat by remember { mutableStateOf(0) }
+    var note by remember { mutableStateOf("") }
+    var ws by remember { mutableStateOf<okhttp3.WebSocket?>(null) }
+    val client = remember { okhttp3.OkHttpClient.Builder().pingInterval(20, java.util.concurrent.TimeUnit.SECONDS).build() }
+
+    fun connect(c: String) {
+        val url = "wss://wisla-rooms.amramr9112000.workers.dev/ws/ludo?code=" + c + "&name=" + java.net.URLEncoder.encode(myName, "UTF-8")
+        ws = client.newWebSocket(okhttp3.Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                val m = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return
+                when (m.optString("t")) {
+                    "state" -> {
+                        val arr = m.optJSONArray("players")
+                        val list = ArrayList<LudoPlayer>()
+                        if (arr != null) for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val tArr = o.optJSONArray("tokens")
+                            val toks = ArrayList<Int>()
+                            if (tArr != null) for (j in 0 until tArr.length()) toks.add(tArr.optInt(j))
+                            list.add(LudoPlayer(o.optString("name"), toks, o.optInt("home")))
+                        }
+                        players = list
+                        turn = m.optInt("turn")
+                        dice = m.optInt("dice")
+                        rolled = m.optBoolean("rolled")
+                        winner = m.optString("winner").takeIf { it.isNotBlank() && it != "null" } ?: ""
+                        mySeat = m.optInt("you")
+                        joined = true
+                    }
+                    "full", "error" -> note = m.optString("message")
+                }
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { note = "انقطع الاتصال." }
+        })
+    }
+
+    Column(Modifier.fillMaxSize().background(Background).verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { runCatching { ws?.close(1000, "bye") }; ws = null; onBack() }) { Text("↩", color = TextMuted, fontSize = 20.sp) }
+            Text("لودو", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (joined) Text("كود " + code, color = Teal, fontSize = 12.sp)
+        }
+        if (!joined) {
+            Text("٢–٤ لاعبين. محتاج ٦ عشان الحجر يخرج من الملعب.", color = TextMuted, fontSize = 12.5.sp)
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.OutlinedTextField(
+                value = code, onValueChange = { code = it.filter { c -> c.isLetterOrDigit() }.take(8) },
+                label = { Text("كود اللعبة") }, modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { if (code.length >= 3) connect(code) else note = "الكود قصير." },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = RoundedCornerShape(12.dp)
+            ) { Text("دخول", color = Color(0xFF06231E), fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { code = (1000..9999).random().toString(); connect(code) },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh), shape = RoundedCornerShape(12.dp)
+            ) { Text("اعمل لعبة جديدة", color = TextMain) }
+            if (note.isNotBlank()) Text(note, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            return@Column
+        }
+
+        LudoBoard(players)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when {
+                winner.isNotBlank() -> "الفايز: " + winner + " 🎉"
+                players.size < 2 -> "مستنيين لاعب تاني..."
+                turn == mySeat -> if (rolled) "دورك — اختار حجر" else "دورك — ارمي الزهر"
+                else -> "مستني " + (players.getOrNull(turn)?.name ?: "")
+            },
+            color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold
+        )
+        if (dice > 0) Text("الزهر: " + dice, color = Teal, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { ws?.send("{\"t\":\"roll\"}") },
+                modifier = Modifier.weight(1f).height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = if (turn == mySeat && !rolled && winner.isBlank()) Teal else SurfaceHigh),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("🎲 ارمي", color = if (turn == mySeat && !rolled) Color(0xFF06231E) else TextMuted) }
+            Button(
+                onClick = { ws?.send("{\"t\":\"restart\"}") },
+                modifier = Modifier.weight(1f).height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("لعبة جديدة", color = TextMain) }
+        }
+        Spacer(Modifier.height(6.dp))
+        // اختيار الحجر اللي هتحركه
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0 until 4).forEach { i ->
+                val p = players.getOrNull(mySeat)
+                val steps = p?.tokens?.getOrNull(i) ?: -1
+                Button(
+                    onClick = { ws?.send("{\"t\":\"move\",\"token\":" + i + "}") },
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = LUDO_COLORS[mySeat % 4].copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text("حجر " + (i + 1) + (if (steps < 0) " 🏠" else ""), color = TextMain, fontSize = 11.sp) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        players.forEachIndexed { i, p ->
+            Text(
+                (i + 1).toString() + ". " + p.name + " — في البيت: " + p.home + "/4" + (if (i == turn && winner.isEmpty()) "  ◀ دوره" else ""),
+                color = if (i == mySeat) LUDO_COLORS[i % 4] else TextMain,
+                fontSize = 12.5.sp
+            )
+        }
+        if (note.isNotBlank()) Text(note, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
     }
 }
