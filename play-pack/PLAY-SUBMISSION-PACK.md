@@ -62,3 +62,47 @@ Wisla is an Arabic social app for adults: voice rooms, video calls, chats and gi
 2. لقطات شاشة حقيقية من التطبيق.
 3. إيميلات الـ١٢ تيستر (اختياري لو هنستخدم Internal/Closed testing).
 4. موافقة نهائية قبل أي رفع.
+
+## 9) حساب مراجعة جوجل (Play review account)
+- الإيميل: review@wisla.app
+- الباسورد: Wisla-Review-2026!
+- الحساب جاهز ومفعّل (وافق على الشروط)، وفيه بروفايل باسم «حساب المراجعة».
+- ملاحظة: الحساب ده مخصص لمراجعي Google Play فقط، ومفيهوش أي بيانات شخصية.
+
+## 10) الأصول النهائية
+- `play/assets/icon-512.png` — ٥١٢×٥١٢، PNG 32-bit بقناة ألفا.
+- `play/assets/feature-1024x500-ar.png` — ١٠٢٤×٥٠٠، بدون شفافية، عربي، ومفيش أي إشارة لخدمة الموقع.
+
+## 11) الوصف القصير والكامل
+
+### عربي — قصير (٨٠ حرف)
+غرف صوتية، مكالمات فيديو، وألعاب جماعية مع أصحابك في مكان واحد.
+
+### عربي — كامل
+وِصلة تطبيق تواصل اجتماعي عربي للبالغين (١٨+): تتكلم، تلعب، وتتعرف على ناس جديدة.
+
+• غرف صوتية: افتح غرفتك، اقعد على المايك مع لحد ٦ أشخاص، ارفع إيدك، ابعت شات، وابعت هدايا.
+• مكالمات فيديو فردية: بدعوة وقبول أو رفض، مع زرار تبديل الكاميرا وإعادة اتصال تلقائية.
+• غرف فيديو: كاميرات لـ٢–٤ مشاركين في نفس الغرفة.
+• ألعاب جماعية أونلاين: إكس-أو، السلم والثعبان، لودو، ودومينو — كلها بغرف وأكواد تنافسية بين أصحابك.
+• تحديات PK بين غرفتين بنقاط الهدايا.
+• محادثات نصية وصور، إبلاغ وحظر، وتحكم في مين يقدر يراسلك.
+• بروفايل ونبذة واهتمامات، ومتابعة وإشعارات.
+
+الخصوصية والسلامة: التطبيق للبالغين ١٨+، وفيه إبلاغ فوري، وحظر، وإشراف على المحتوى، وصفحة معايير سلامة أطفال منشورة. تقدر تحذف حسابك وبياناتك في أي وقت من داخل التطبيق.
+
+### English — short (80 chars)
+Voice rooms, video calls, and group games with your friends in one app.
+
+### English — full
+Wisla is an Arabic social app for adults (18+): talk, play, and meet new people.
+
+• Voice rooms: host your own room, take a mic with up to 6 speakers, raise your hand, chat, and send gifts.
+• 1:1 video calls with invite/accept/decline, camera switch and automatic reconnect.
+• Video rooms with 2–4 cameras in the same room.
+• Online group games: Tic-tac-toe, Snakes & Ladders, Ludo and Domino, played with friends by room code.
+• Room-vs-room PK battles scored by gifts.
+• Text and photo messaging, reporting, blocking, and controls over who can message you.
+• Profile with bio and interests, following and notifications.
+
+Safety and privacy: 18+ only, in-app reporting, blocking, moderation, and a published child safety standards page. You can delete your account and data at any time from inside the app.
