@@ -9,6 +9,8 @@ import org.json.JSONArray
 import com.wisla.app.data.RoomsApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -78,6 +80,18 @@ class RoomsViewModel(
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
 
+    private val _reconnecting = MutableStateFlow(false)
+    val reconnecting: StateFlow<Boolean> = _reconnecting
+
+    private val _hands = MutableStateFlow<Set<String>>(emptySet())
+    val hands: StateFlow<Set<String>> = _hands
+
+    private val _lockedSeats = MutableStateFlow<Set<Int>>(emptySet())
+    val lockedSeats: StateFlow<Set<Int>> = _lockedSeats
+
+    private val _mods = MutableStateFlow<List<String>>(emptyList())
+    val mods: StateFlow<List<String>> = _mods
+
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading
 
@@ -87,6 +101,13 @@ class RoomsViewModel(
 
     private var ws: WebSocket? = null
     private var counter = 0L
+    private var roomId: String = ""
+    private var roomTitle: String = ""
+    private var retries = 0
+    private var reconnectJob: Job? = null
+    private var wantedMic = false
+    private var wantedHand = false
+    private var manualLeave = false
 
     fun refresh() {
         viewModelScope.launch {
@@ -106,25 +127,72 @@ class RoomsViewModel(
         }
     }
 
-    fun join(roomId: String, title: String) {
+    fun join(roomIdIn: String, title: String) {
         leave()
-        _room.value = RoomInfo(roomId, title.ifBlank { "غرفة" }, 0, 0)
+        manualLeave = false
+        roomId = roomIdIn
+        roomTitle = title.ifBlank { "غرفة" }
+        retries = 0
+        _room.value = RoomInfo(roomIdIn, roomTitle, 0, 0)
         _lines.value = emptyList()
         _peers.value = emptyList()
+        connect()
+    }
+
+    private fun connect() {
+        if (roomId.isBlank() || manualLeave) return
         val url = api.wsBase + "/ws?room=" + roomId + "&name=" + enc(myName) + "&owner=" + enc(owner)
         val req = Request.Builder().url(url).build()
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) = handle(text)
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                _notice.value = "انقطع الاتصال بالغرفة. جرّب تدخل تاني."
+                if (webSocket === ws) scheduleReconnect()
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _notice.value = "قفلت الغرفة."
+                if (webSocket === ws) scheduleReconnect()
             }
         })
     }
 
-    fun leave() {
+    /** إعادة اتصال تلقائي بنفس الغرفة — من غير ما المستخدم يعمل حاجة. */
+    private fun scheduleReconnect() {
+        if (manualLeave || roomId.isBlank()) return
+        ws = null
+        if (retries >= 6) {
+            _reconnecting.value = false
+            _notice.value = "مش قادر أرجع للغرفة دلوقتي — اتأكد من النت وادخل تاني."
+            return
+        }
+        _reconnecting.value = true
+        val waits = longArrayOf(1000L, 2000L, 3000L, 5000L, 8000L, 12000L)
+        val wait = waits[retries.coerceAtMost(waits.size - 1)]
+        retries += 1
+        reconnectJob?.cancel()
+        reconnectJob = viewModelScope.launch {
+            delay(wait)
+            if (!manualLeave && roomId.isNotBlank()) connect()
+        }
+    }
+
+    /** لما التطبيق يرجع من الخلفية. */
+    fun onAppResumed() {
+        if (manualLeave || roomId.isBlank()) return
+        if (ws == null) { retries = 0; connect() }
+    }
+
+    fun leave(preserveNotice: Boolean = false) {
+        manualLeave = true
+        reconnectJob?.cancel()
+        reconnectJob = null
+        roomId = ""
+        roomTitle = ""
+        retries = 0
+        _reconnecting.value = false
+        wantedMic = false
+        wantedHand = false
+        _hands.value = emptySet()
+        _lockedSeats.value = emptySet()
+        _mods.value = emptyList()
         _meshRef.value?.stop()
         _meshRef.value = null
         _videoOn.value = false
@@ -138,7 +206,7 @@ class RoomsViewModel(
         _micOn.value = false
         _handOn.value = false
         _myId.value = ""
-        _notice.value = null
+        if (!preserveNotice) _notice.value = null
     }
 
     fun sendChat(text: String) {
@@ -149,14 +217,17 @@ class RoomsViewModel(
 
     fun toggleMic() {
         val next = !_micOn.value
+        if (ws == null) { _notice.value = "مش متصل — بنحاول نرجع للغرفة…"; return }
+        wantedMic = next
         send(JSONObject().put("t", "mic").put("on", next))
-        _micOn.value = next
     }
 
     fun toggleHand() {
         val next = !_handOn.value
-        send(JSONObject().put("t", "hand").put("on", next))
+        if (ws == null) { _notice.value = "مش متصل — بنحاول نرجع للغرفة…"; return }
+        wantedHand = next
         _handOn.value = next
+        send(JSONObject().put("t", "hand").put("on", next))
     }
 
     fun mutePeer(id: String) = send(JSONObject().put("t", "mute").put("id", id))
@@ -221,6 +292,8 @@ class RoomsViewModel(
 
     fun clearNotice() { _notice.value = null }
 
+    fun showNotice(message: String) { _notice.value = message }
+
     private fun send(obj: JSONObject) {
         val sock = ws ?: return
         runCatching { sock.send(obj.toString()) }
@@ -230,16 +303,22 @@ class RoomsViewModel(
         val m = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (m.optString("t")) {
             "welcome" -> {
-                _myId.value = m.optString("you")
+                retries = 0
+                _reconnecting.value = false
+                val meId = m.optString("you")
+                _myId.value = meId
                 _hostId.value = m.optString("hostId")
                 _room.value = _room.value?.copy(title = m.optString("title").ifBlank { "غرفة" })
                 val arr = m.optJSONArray("peers")
                 val list = ArrayList<RoomPeer>()
                 if (arr != null) for (i in 0 until arr.length()) {
                     val p = arr.optJSONObject(i) ?: continue
-                    list.add(RoomPeer(p.optString("id"), p.optString("name"), p.optBoolean("mic"), -1, p.optInt("vip")))
+                    list.add(RoomPeer(p.optString("id"), p.optString("name"), p.optBoolean("mic"), p.optInt("seat", -1), p.optInt("vip")))
                 }
+                if (list.none { it.id == meId }) list.add(RoomPeer(meId, myName, false, -1, 0))
                 _peers.value = list
+                if (wantedMic) send(JSONObject().put("t", "mic").put("on", true))
+                if (wantedHand) send(JSONObject().put("t", "hand").put("on", true))
                 iceJson = m.optJSONArray("ice")
                 applyPk(m.optJSONObject("pk"))
                 val gArr = m.optJSONArray("gifts")
@@ -255,7 +334,7 @@ class RoomsViewModel(
             }
             "peer-join" -> {
                 val p = m.optJSONObject("peer") ?: return
-                val peer = RoomPeer(p.optString("id"), p.optString("name"), false, -1, p.optInt("vip"))
+                val peer = RoomPeer(p.optString("id"), p.optString("name"), p.optBoolean("mic"), p.optInt("seat", -1), p.optInt("vip"))
                 if (_peers.value.none { it.id == peer.id }) _peers.value = _peers.value + peer
                 if (_videoOn.value) _meshRef.value?.offerTo(peer.id)
             }
@@ -280,7 +359,24 @@ class RoomsViewModel(
                 val on = m.optBoolean("on")
                 val seat = m.optInt("seat", -1)
                 _peers.value = _peers.value.map { if (it.id == id) it.copy(mic = on, seat = seat) else it }
-                if (id == _myId.value) _micOn.value = on
+                if (id == _myId.value) { _micOn.value = on; wantedMic = on }
+            }
+            "hand" -> {
+                val id = m.optString("id")
+                val on = m.optBoolean("on")
+                _hands.value = if (on) _hands.value + id else _hands.value - id
+            }
+            "seatlock" -> {
+                val arr = m.optJSONArray("lockedSeats")
+                val set = HashSet<Int>()
+                if (arr != null) for (i in 0 until arr.length()) set.add(arr.optInt(i))
+                _lockedSeats.value = set
+            }
+            "mods" -> {
+                val arr = m.optJSONArray("mods")
+                val l = ArrayList<String>()
+                if (arr != null) for (i in 0 until arr.length()) l.add(arr.optString(i))
+                _mods.value = l
             }
             "pk" -> applyPk(m.optJSONObject("pk"))
             "gift" -> {
@@ -294,8 +390,8 @@ class RoomsViewModel(
                 _notice.value = "المضيف كتم المايك بتاعك."
             }
             "kicked" -> {
+                leave(preserveNotice = true)
                 _notice.value = "المضيف طلّعك من الغرفة."
-                leave()
             }
             "invited" -> _notice.value = m.optString("by") + " بيدعوك للمايك."
             "locked" -> _notice.value = if (m.optBoolean("on")) "المضيف قفل الغرفة." else "الغرفة اتفتحت."

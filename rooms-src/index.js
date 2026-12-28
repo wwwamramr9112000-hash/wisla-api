@@ -381,7 +381,7 @@ export class Room {
     for (const c of this.conns.values()) if (c.mic) micCount++;
 
     const peers = [];
-    for (const c of this.conns.values()) peers.push({ id: c.id, name: c.name, mic: c.mic, vip: c.vip || 0, owner: c.owner || '' });
+    for (const c of this.conns.values()) peers.push({ id: c.id, name: c.name, mic: c.mic, vip: c.vip || 0, owner: c.owner || '', seat: typeof c.seat === 'number' ? c.seat : -1 });
 
     let vip = 0;
     if (owner) {
@@ -397,7 +397,7 @@ export class Room {
     const lockedSeats = (await this.state.storage.get('lockedSeats')) || [];
     const giftTotal = (await this.state.storage.get('giftTotal')) || 0;
     send(server, { t: 'welcome', pk: this.pk, you: id, title, peers, micSeats: MAX_MIC, micUsed: micCount, ice: this.iceServers(), hostId, locked, mods, lockedSeats, giftTotal, gifts: GIFTS });
-    this.broadcast({ t: 'peer-join', peer: { id, name, mic: false, vip, owner } }, server);
+    this.broadcast({ t: 'peer-join', peer: { id, name, mic: false, vip, owner, seat: -1 } }, server);
 
     server.addEventListener('message', async (ev) => {
       let msg;
