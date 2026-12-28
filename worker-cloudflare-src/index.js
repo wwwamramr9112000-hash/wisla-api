@@ -1118,6 +1118,42 @@ route('DELETE', '/api/me/photos/:id', async (req, env, params) => {
   return json({ photos: rows.map(function (r) { return '/media/' + r.media_id; }) });
 });
 
+/* -------------------------------------------------------------- leaderboard */
+route('GET', '/api/leaderboard', async (req, env) => {
+  await currentUser(req, env);
+  const url = new URL(req.url);
+  const kindParam = url.searchParams.get('kind') || 'gifts';
+  const kind = ['gifts', 'received', 'active'].includes(kindParam) ? kindParam : 'gifts';
+  const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  let rows = [];
+  if (kind === 'gifts' || kind === 'received') {
+    const col = kind === 'gifts' ? 'from_owner' : 'to_owner';
+    rows = (await env.DB.prepare(
+      'SELECT ' + col + ' AS user_id, SUM(amount) AS score FROM coin_ledger WHERE kind = ? AND created_at >= ? GROUP BY ' + col + ' ORDER BY score DESC LIMIT 20'
+    ).bind('gift', since).all()).results || [];
+  } else {
+    rows = (await env.DB.prepare(
+      "SELECT user_id, COUNT(*) AS score FROM ("
+      + " SELECT sender_id AS user_id FROM messages WHERE created_at >= ?"
+      + " UNION ALL SELECT author_id AS user_id FROM posts WHERE created_at >= ? AND deleted_at IS NULL"
+      + " UNION ALL SELECT author_id AS user_id FROM post_comments WHERE created_at >= ? AND deleted_at IS NULL"
+      + ") GROUP BY user_id ORDER BY score DESC LIMIT 20"
+    ).bind(since, since, since).all()).results || [];
+  }
+  const ids = rows.map(function (r) { return r.user_id; }).filter(Boolean);
+  const names = {};
+  if (ids.length) {
+    const marks = ids.map(function () { return '?'; }).join(',');
+    const users = (await env.DB.prepare('SELECT id, name, avatar_media_id FROM users WHERE id IN (' + marks + ')').bind(...ids).all()).results || [];
+    for (const u of users) names[u.id] = { name: u.name, avatar: u.avatar_media_id ? '/media/' + u.avatar_media_id : null };
+  }
+  const entries = rows.filter(function (r) { return r.user_id && names[r.user_id]; }).map(function (r, i) {
+    return { rank: i + 1, userId: r.user_id, name: names[r.user_id].name, avatar: names[r.user_id].avatar, score: r.score || 0 };
+  });
+  return json({ kind: kind, days: days, since: since, entries: entries });
+});
+
 /* ------------------------------------------------------------------- posts */
 const POST_VIS = { everyone: 1, followers: 1, friends: 1 };
 const MAX_POST_MEDIA = 4;

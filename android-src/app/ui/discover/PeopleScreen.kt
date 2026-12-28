@@ -62,6 +62,12 @@ fun PeopleScreen(onOpenChat: (String, String, String) -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var note by remember { mutableStateOf("") }
     var filtersOpen by remember { mutableStateOf(false) }
+    var showBoard by remember { mutableStateOf(false) }
+
+    if (showBoard) {
+        LeaderboardScreen(onBack = { showBoard = false })
+        return
+    }
 
     fun load() {
         scope.launch {
@@ -108,8 +114,13 @@ fun PeopleScreen(onOpenChat: (String, String, String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column {
-                Text("اكتشاف", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("ناس جديدة تتكلم معاهم", color = TextMuted, fontSize = 12.5.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("اكتشاف", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("ناس جديدة تتكلم معاهم", color = TextMuted, fontSize = 12.5.sp)
+                    }
+                    TextButton(onClick = { showBoard = true }) { Text("🏆 الصدارة", color = Teal, fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Chip("مقترح ليك", mode == "recommend") { mode = "recommend" }
