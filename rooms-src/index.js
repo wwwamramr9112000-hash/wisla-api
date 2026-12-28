@@ -27,6 +27,208 @@ function blockedText(text) {
   return null;
 }
 
+
+/* ---------------------------------------------------------------- بلياردو */
+const POOL_W = 100, POOL_H = 50, POOL_R = 2.3, POCKET_R = 3.6;
+const POCKETS = [[0, 0], [POOL_W / 2, 0], [POOL_W, 0], [0, POOL_H], [POOL_W / 2, POOL_H], [POOL_W, POOL_H]];
+
+function poolRack() {
+  const balls = [{ id: 0, x: 25, y: POOL_H / 2, vx: 0, vy: 0, potted: false }];
+  let id = 1;
+  const startX = 68;
+  for (let col = 0; col < 5; col++) {
+    for (let row = 0; row <= col; row++) {
+      balls.push({
+        id: id++,
+        x: startX + col * (POOL_R * 1.78),
+        y: POOL_H / 2 + (row - col / 2) * (POOL_R * 2.05),
+        vx: 0, vy: 0, potted: false,
+      });
+    }
+  }
+  return balls;
+}
+
+/** محاكاة الضربة على السيرفر — ترجع الكرات بعد ما تقف والكرات اللي اتسجلت. */
+function poolShoot(balls, angleDeg, power) {
+  const rad = (angleDeg * Math.PI) / 180;
+  const arr = balls.map((b) => Object.assign({}, b));
+  const cue = arr.find((b) => b.id === 0);
+  if (cue.potted) { cue.potted = false; cue.x = 25; cue.y = POOL_H / 2; }
+  cue.vx = Math.cos(rad) * power * 0.12;
+  cue.vy = Math.sin(rad) * power * 0.12;
+  const potted = [];
+  for (let step = 0; step < 900; step++) {
+    let moving = false;
+    for (const b of arr) {
+      if (b.potted) continue;
+      b.x += b.vx; b.y += b.vy;
+      b.vx *= 0.985; b.vy *= 0.985;
+      if (Math.abs(b.vx) < 0.02) b.vx = 0;
+      if (Math.abs(b.vy) < 0.02) b.vy = 0;
+      if (b.vx || b.vy) moving = true;
+      if (b.x < POOL_R) { b.x = POOL_R; b.vx = Math.abs(b.vx) * 0.9; }
+      if (b.x > POOL_W - POOL_R) { b.x = POOL_W - POOL_R; b.vx = -Math.abs(b.vx) * 0.9; }
+      if (b.y < POOL_R) { b.y = POOL_R; b.vy = Math.abs(b.vy) * 0.9; }
+      if (b.y > POOL_H - POOL_R) { b.y = POOL_H - POOL_R; b.vy = -Math.abs(b.vy) * 0.9; }
+    }
+    for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      if (a.potted) continue;
+      for (let j = i + 1; j < arr.length; j++) {
+        const b = arr[j];
+        if (b.potted) continue;
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0 && dist < POOL_R * 2) {
+          const nx = dx / dist, ny = dy / dist;
+          const overlap = POOL_R * 2 - dist;
+          a.x -= (nx * overlap) / 2; a.y -= (ny * overlap) / 2;
+          b.x += (nx * overlap) / 2; b.y += (ny * overlap) / 2;
+          const p = a.vx * nx + a.vy * ny - (b.vx * nx + b.vy * ny);
+          if (p > 0) { a.vx -= p * nx; a.vy -= p * ny; b.vx += p * nx; b.vy += p * ny; }
+        }
+      }
+    }
+    for (const b of arr) {
+      if (b.potted) continue;
+      for (const pk of POCKETS) {
+        if (Math.hypot(b.x - pk[0], b.y - pk[1]) < POCKET_R) { b.potted = true; b.vx = 0; b.vy = 0; potted.push(b.id); }
+      }
+    }
+    if (!moving && step > 5) break;
+  }
+  return { balls: arr, potted: potted };
+}
+
+
+/* ------------------------------------------------ تحدي الكاندي (match-3) */
+const CANDY_W = 8, CANDY_H = 8, CANDY_COLORS = 6, CANDY_MOVES = 22;
+const candyTarget = (level) => 700 + (Math.max(1, level) - 1) * 350;
+
+function candyBoard() {
+  const b = new Array(CANDY_W * CANDY_H).fill(0);
+  for (let r = 0; r < CANDY_H; r++) {
+    for (let c = 0; c < CANDY_W; c++) {
+      let v = 0, tries = 0;
+      do { v = Math.floor(Math.random() * CANDY_COLORS); tries++; } while (tries < 40 && (
+        (c >= 2 && b[r * CANDY_W + c - 1] === v && b[r * CANDY_W + c - 2] === v) ||
+        (r >= 2 && b[(r - 1) * CANDY_W + c] === v && b[(r - 2) * CANDY_W + c] === v)));
+      b[r * CANDY_W + c] = v;
+    }
+  }
+  return b;
+}
+
+function candyMatches(b) {
+  const set = new Set();
+  for (let r = 0; r < CANDY_H; r++) {
+    let run = 1;
+    for (let c = 1; c <= CANDY_W; c++) {
+      const same = c < CANDY_W && b[r * CANDY_W + c] >= 0 && b[r * CANDY_W + c] === b[r * CANDY_W + c - 1];
+      if (same) run++;
+      else { if (run >= 3) for (let k = c - run; k < c; k++) set.add(r * CANDY_W + k); run = 1; }
+    }
+  }
+  for (let c = 0; c < CANDY_W; c++) {
+    let run = 1;
+    for (let r = 1; r <= CANDY_H; r++) {
+      const same = r < CANDY_H && b[r * CANDY_W + c] >= 0 && b[r * CANDY_W + c] === b[(r - 1) * CANDY_W + c];
+      if (same) run++;
+      else { if (run >= 3) for (let k = r - run; k < r; k++) set.add(k * CANDY_W + c); run = 1; }
+    }
+  }
+  return Array.from(set);
+}
+
+function candyCollapse(b) {
+  for (let c = 0; c < CANDY_W; c++) {
+    let write = CANDY_H - 1;
+    for (let r = CANDY_H - 1; r >= 0; r--) {
+      const v = b[r * CANDY_W + c];
+      if (v >= 0) {
+        if (write !== r) { b[write * CANDY_W + c] = v; b[r * CANDY_W + c] = -1; }
+        write--;
+      }
+    }
+    for (let r = write; r >= 0; r--) b[r * CANDY_W + c] = Math.floor(Math.random() * CANDY_COLORS);
+  }
+}
+
+function candyHasMove(b) {
+  for (let i = 0; i < CANDY_W * CANDY_H; i++) {
+    const r = Math.floor(i / CANDY_W), c = i % CANDY_W;
+    const nb = [];
+    if (r > 0) nb.push(i - CANDY_W);
+    if (r < CANDY_H - 1) nb.push(i + CANDY_W);
+    if (c > 0) nb.push(i - 1);
+    if (c < CANDY_W - 1) nb.push(i + 1);
+    for (const j of nb) {
+      const t = b[i]; b[i] = b[j]; b[j] = t;
+      const ok = candyMatches(b).length > 0;
+      const u = b[i]; b[i] = b[j]; b[j] = u;
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+function candyFreshBoard() {
+  for (let k = 0; k < 20; k++) {
+    const b = candyBoard();
+    if (candyHasMove(b)) return b;
+  }
+  return candyBoard();
+}
+
+function candyResolve(b) {
+  let score = 0, cascades = 0;
+  for (let guard = 0; guard < 40; guard++) {
+    const m = candyMatches(b);
+    if (!m.length) break;
+    cascades++;
+    score += m.length * 10 * cascades;
+    for (const i of m) b[i] = -1;
+    candyCollapse(b);
+  }
+  return { score, cascades };
+}
+
+const SAFE_CELLS = [0, 8, 13, 21, 26, 34, 39, 47];
+const START_OFFSET = [0, 13, 26, 39];
+
+/** خانة المسار المطلقة (0..51) للحجر، أو null لو الحجر في البيت/الملعب. */
+function absCell(seat, steps) {
+  if (steps < 0 || steps > 50) return null;
+  return (START_OFFSET[seat % 4] + steps) % 52;
+}
+
+/** الحجرات اللي اللاعب يقدر يحرّكها بالرمية الحالية. */
+function legalMoves(player, dice) {
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const cur = player.tokens[i];
+    if (cur === 56) continue;
+    if (cur < 0) { if (dice === 6) out.push(i); continue; }
+    if (cur + dice <= 56) out.push(i);
+  }
+  return out;
+}
+
+const SNAKES = {
+  4: 14, 9: 31, 17: 7, 20: 38, 28: 84, 40: 59, 51: 67, 54: 34, 62: 19, 63: 81, 64: 60,
+  71: 91, 87: 24, 93: 73, 95: 75, 99: 78
+};
+
+function winnerOfBoard(b) {
+  const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+  for (const l of lines) {
+    const a = b[l[0]];
+    if (a && a === b[l[1]] && a === b[l[2]]) return a;
+  }
+  return null;
+}
+
 const VIP_TIERS = [0, 50, 200, 800, 3000];
 function vipLevel(spent) {
   let lvl = 0;
@@ -101,6 +303,18 @@ export class Room {
     }
 
     if (url.pathname === '/ws/match') return this.handleMatch(request, url);
+
+    if (url.pathname === '/ws/game') return this.handleGame(request, url);
+
+    if (url.pathname === '/ws/snake') return this.handleSnake(request, url);
+
+    if (url.pathname === '/ws/ludo') return this.handleLudo(request, url);
+
+    if (url.pathname === '/ws/domino') return this.handleDomino(request, url);
+
+    if (url.pathname === '/ws/pool') return this.handlePool(request, url);
+
+    if (url.pathname === '/ws/candy') return this.handleCandy(request, url);
 
     if (url.pathname === '/ws') return this.handleSocket(request, url);
 
@@ -360,6 +574,518 @@ export class Room {
       send(b.ws, { t: 'matched', room: roomId, title });
       setTimeout(() => { try { a.ws.close(); } catch (e) {} try { b.ws.close(); } catch (e) {} }, 1500);
     }
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+
+
+
+
+  async handlePool(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.pconns) this.pconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+    let g = this.pool || null;
+    if (!g) { g = { players: [], started: false, turn: 0, balls: [], scores: [0, 0], winner: null, log: [] }; this.pool = g; }
+    if (g.players.length >= 2) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'الماتش بدأ خلاص — اعمل ماتش جديد.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const seat = g.players.length;
+    g.players.push({ id: me.id, name: name });
+    this.pconns.set(server, { id: me.id, name: name, seat: seat });
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const view = (seatNow) => ({
+      t: 'state', started: g.started, you: seatNow, turn: g.turn, balls: g.balls, scores: g.scores,
+      players: g.players.map((p, i) => ({ name: p.name, seat: i })), winner: g.winner, log: g.log.slice(-4),
+    });
+    const broadcast = () => { for (const entry of this.pconns.entries()) send(entry[0], view(entry[1].seat)); };
+    broadcast();
+
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.pconns.get(server);
+      if (!who) return;
+      if (m.t === 'start') {
+        if (g.players.length < 2) { send(server, { t: 'error', message: 'محتاجين لاعب تاني.' }); return; }
+        g.balls = poolRack();
+        g.started = true; g.turn = 0; g.scores = [0, 0]; g.winner = null; g.log = ['الماتش بدأ'];
+        broadcast();
+      } else if (m.t === 'shoot') {
+        if (!g.started || g.winner) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        const angle = Number(m.angle);
+        const power = Math.max(8, Math.min(100, Number(m.power) || 50));
+        if (!Number.isFinite(angle)) return;
+        const res = poolShoot(g.balls, angle, power);
+        g.balls = res.balls;
+        const scored = res.potted.filter((b) => b !== 0).length;
+        g.scores[who.seat] = g.scores[who.seat] + scored;
+        if (res.potted.indexOf(0) >= 0) g.log.push(g.players[who.seat].name + ' وقّع الكرة البيضا');
+        if (scored) g.log.push(g.players[who.seat].name + ' سجّل ' + scored + ' كرة');
+        const remaining = g.balls.filter((b) => b.id !== 0 && !b.potted).length;
+        if (remaining === 0) {
+          g.winner = g.scores[0] === g.scores[1] ? 'تعادل' : (g.scores[0] > g.scores[1] ? g.players[0].name : g.players[1].name);
+          g.log.push('خلصت الكرات — ' + g.winner);
+        } else if (!scored) {
+          g.turn = (g.turn + 1) % 2;
+        }
+        broadcast();
+      } else if (m.t === 'restart') {
+        g.balls = []; g.started = false; g.scores = [0, 0]; g.winner = null; g.turn = 0; g.log = [];
+        broadcast();
+      }
+    });
+    const drop = () => {
+      const who = this.pconns.get(server);
+      if (!who) return;
+      this.pconns.delete(server);
+      if (this.pool) {
+        this.pool.players = this.pool.players.filter((p) => p.id !== who.id);
+        for (const entry of this.pconns.entries()) {
+          send(entry[0], { t: 'state', started: this.pool.started, you: entry[1].seat, turn: this.pool.turn, balls: this.pool.balls,
+            scores: this.pool.scores, players: this.pool.players.map((p, i) => ({ name: p.name, seat: i })),
+            winner: this.pool.winner, log: this.pool.log.slice(-4) });
+        }
+      }
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async handleDomino(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.dconns) this.dconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+    let g = this.domino || null;
+    if (!g) { g = { players: [], started: false, turn: 0, board: [], left: null, right: null, boneyard: [], winner: null, log: [] }; this.domino = g; }
+    if (g.started || g.players.length >= 4) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'اللعبة بدأت خلاص — اعمل لعبة جديدة.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const seat = g.players.length;
+    g.players.push({ id: me.id, name, hand: [] });
+    this.dconns.set(server, { ...me, seat });
+
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const view = (seatNow) => {
+      const p = g.players[seatNow];
+      return {
+        t: 'state',
+        started: g.started,
+        you: seatNow,
+        turn: g.turn,
+        board: g.board,
+        left: g.left,
+        right: g.right,
+        boneyard: g.boneyard.length,
+        winner: g.winner,
+        hand: p ? p.hand : [],
+        players: g.players.map((x, i) => ({ name: x.name, count: x.hand.length, seat: i })),
+        log: g.log.slice(-6)
+      };
+    };
+    const broadcast = () => { for (const entry of this.dconns.entries()) send(entry[0], view(entry[1].seat)); };
+    broadcast();
+
+    const startIfReady = () => {
+      if (g.started || g.players.length < 2) return;
+      g.started = true;
+      const all = [];
+      for (let a = 0; a <= 6; a++) for (let b = a; b <= 6; b++) all.push({ a, b });
+      for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = all[i]; all[i] = all[j]; all[j] = t; }
+      const perPlayer = g.players.length === 2 ? 7 : 5;
+      for (const p of g.players) p.hand = all.splice(0, perPlayer);
+      g.boneyard = all;
+      g.turn = 0;
+      g.log.push('اللعبة بدأت — ' + g.players.length + ' لاعبين');
+    };
+
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.dconns.get(server);
+      if (!who) return;
+
+      if (m.t === 'start') {
+        if (g.players.length < 2) { send(server, { t: 'error', message: 'محتاجين لاعب تاني على الأقل.' }); return; }
+        startIfReady();
+        broadcast();
+      } else if (m.t === 'play') {
+        if (!g.started || g.winner) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        const idx = Number(m.tile);
+        const p = g.players[who.seat];
+        const tile = p.hand[idx];
+        if (!tile) return;
+        const end = m.end === 'left' ? 'left' : 'right';
+        if (g.board.length === 0) {
+          g.board.push({ a: tile.a, b: tile.b });
+          g.left = tile.a; g.right = tile.b;
+        } else {
+          if (end === 'left') {
+            if (tile.a === g.left) { g.board.unshift({ a: tile.b, b: tile.a }); g.left = tile.b; }
+            else if (tile.b === g.left) { g.board.unshift({ a: tile.a, b: tile.b }); g.left = tile.a; }
+            else { send(server, { t: 'error', message: 'الحجر مش راكب على الطرف ده.' }); return; }
+          } else {
+            if (tile.a === g.right) { g.board.push({ a: tile.a, b: tile.b }); g.right = tile.b; }
+            else if (tile.b === g.right) { g.board.push({ a: tile.b, b: tile.a }); g.right = tile.a; }
+            else { send(server, { t: 'error', message: 'الحجر مش راكب على الطرف ده.' }); return; }
+          }
+        }
+        p.hand.splice(idx, 1);
+        g.log.push(p.name + ' لعب [' + tile.a + '|' + tile.b + ']');
+        if (p.hand.length === 0) {
+          g.winner = p.name;
+          g.log.push(p.name + ' خلص أحجاره — كسب!');
+        } else {
+          g.turn = (g.turn + 1) % g.players.length;
+        }
+        broadcast();
+      } else if (m.t === 'draw') {
+        if (!g.started || g.winner) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        const p = g.players[who.seat];
+        if (g.boneyard.length === 0) {
+          g.log.push(p.name + ' مالوش حركة ولا فيه أحجار في المخزن — الدور بيتنقل');
+          g.turn = (g.turn + 1) % g.players.length;
+        } else {
+          p.hand.push(g.boneyard.pop());
+          g.log.push(p.name + ' سحب حجر من المخزن');
+        }
+        broadcast();
+      } else if (m.t === 'restart') {
+        g.started = false; g.board = []; g.left = null; g.right = null; g.boneyard = []; g.winner = null; g.turn = 0; g.log = [];
+        for (const p of g.players) p.hand = [];
+        broadcast();
+      }
+    });
+
+    const drop = () => {
+      const who = this.dconns.get(server);
+      if (!who) return;
+      this.dconns.delete(server);
+      if (this.domino) {
+        this.domino.players = this.domino.players.filter((p) => p.id !== who.id);
+        this.domino.players.forEach((p, i) => { p.seat = i; });
+        if (this.domino.turn >= this.domino.players.length) this.domino.turn = 0;
+        for (const entry of this.dconns.entries()) {
+          send(entry[0], { t: 'state', started: this.domino.started, you: entry[1].seat, turn: this.domino.turn, board: this.domino.board,
+            left: this.domino.left, right: this.domino.right, boneyard: this.domino.boneyard.length, winner: this.domino.winner,
+            hand: (this.domino.players[entry[1].seat] || {}).hand || [],
+            players: this.domino.players.map((x, i) => ({ name: x.name, count: x.hand.length, seat: i })), log: this.domino.log.slice(-6) });
+        }
+      }
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async handleLudo(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.lconns) this.lconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+    let g = this.ludo || null;
+    if (!g) { g = { players: [], turn: 0, dice: 0, rolled: false, winner: null, log: [] }; this.ludo = g; }
+    if (g.players.length >= 4) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'اللعبة مليانة — ٤ لاعبين بالكتير.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const seat = g.players.length;
+    g.players.push({ id: me.id, name, seat, tokens: [-1, -1, -1, -1], home: 0 });
+    this.lconns.set(server, { ...me, seat });
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const snapshot = (ws, extra) => send(ws, Object.assign({ t: 'state', players: g.players, turn: g.turn, dice: g.dice, rolled: g.rolled, winner: g.winner, you: (this.lconns.get(ws) || {}).seat, log: g.log.slice(-6) }, extra || {}));
+    const broadcast = () => { for (const ws of this.lconns.keys()) snapshot(ws); };
+    broadcast();
+
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.lconns.get(server);
+      if (!who) return;
+      if (m.t === 'roll') {
+        if (g.winner) return;
+        if (g.players.length < 2) { send(server, { t: 'error', message: 'مستنيين لاعب تاني يدخل.' }); return; }
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        if (g.rolled) { send(server, { t: 'error', message: 'ارمى مرة واحدة في الدور.' }); return; }
+        g.dice = 1 + Math.floor(Math.random() * 6);
+        g.rolled = true;
+        const p = g.players[who.seat];
+        const legal = legalMoves(p, g.dice);
+        if (legal.length === 0) {
+          g.log.push(p.name + ' رمى ' + g.dice + ' — مفيش حركة');
+          g.rolled = false;
+          g.dice = 0;
+          g.turn = (g.turn + 1) % g.players.length;
+        }
+        broadcast();
+      } else if (m.t === 'move') {
+        if (g.winner || !g.rolled) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        const idx = Number(m.token);
+        const p = g.players[who.seat];
+        if (!(idx >= 0 && idx < 4)) return;
+        if (!legalMoves(p, g.dice).includes(idx)) { send(server, { t: 'error', message: 'الحركة دي مش مسموحة.' }); return; }
+        const cur = p.tokens[idx];
+        p.tokens[idx] = (cur < 0) ? 0 : cur + g.dice;
+        if (p.tokens[idx] === 56) { p.home += 1; g.log.push(p.name + ' وصّل حجر للبيت'); }
+        // أكل: لو الحجر على المسار وبعد خطوات، نشوف لو فيه خصم في نفس الخانة
+        const abs = absCell(p.seat, p.tokens[idx]);
+        if (abs !== null && !SAFE_CELLS.includes(abs)) {
+          for (const other of g.players) {
+            if (other.seat === p.seat) continue;
+            for (let t = 0; t < 4; t++) {
+              const oAbs = absCell(other.seat, other.tokens[t]);
+              if (oAbs !== null && oAbs === abs) {
+                other.tokens[t] = -1;
+                g.log.push(p.name + ' أكل حجر ' + other.name);
+              }
+            }
+          }
+        }
+        g.log.push(p.name + ' رمى ' + g.dice + ' وحرّك حجر ' + (idx + 1));
+        if (p.home >= 4) { g.winner = p.name; }
+        g.rolled = false;
+        const extra = g.dice === 6 && !g.winner;
+        g.dice = 0;
+        if (!extra) g.turn = (g.turn + 1) % g.players.length;
+        broadcast();
+      } else if (m.t === 'restart') {
+        for (const p of g.players) { p.tokens = [-1, -1, -1, -1]; p.home = 0; }
+        g.turn = 0; g.dice = 0; g.rolled = false; g.winner = null; g.log = [];
+        broadcast();
+      }
+    });
+    const drop = () => {
+      const who = this.lconns.get(server);
+      if (!who) return;
+      this.lconns.delete(server);
+      if (this.ludo) {
+        this.ludo.players = this.ludo.players.filter((p) => p.id !== who.id);
+        this.ludo.players.forEach((p, i) => { p.seat = i; });
+        if (this.ludo.turn >= this.ludo.players.length) this.ludo.turn = 0;
+        for (const ws of this.lconns.keys()) {
+          const seatNow = (this.lconns.get(ws) || {}).seat;
+          send(ws, { t: 'state', players: this.ludo.players, turn: this.ludo.turn, dice: this.ludo.dice, rolled: this.ludo.rolled, winner: this.ludo.winner, you: seatNow, log: this.ludo.log.slice(-6) });
+        }
+      }
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async handleSnake(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.sconns) this.sconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+    let g = this.snake || null;
+    if (!g) { g = { players: [], turn: 0, lastRoll: 0, winner: null }; this.snake = g; }
+    if (g.players.length >= 4) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'الغرفة مليانة — ٤ لاعبين بالكتير.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const seat = g.players.length;
+    g.players.push({ id: me.id, name, pos: 0 });
+    this.sconns.set(server, { ...me, seat });
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const broadcast = () => {
+      for (const entry of this.sconns.entries()) {
+        send(entry[0], { t: 'state', players: g.players, turn: g.turn, lastRoll: g.lastRoll, winner: g.winner, you: entry[1].seat });
+      }
+    };
+    broadcast();
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.sconns.get(server);
+      if (!who) return;
+      if (m.t === 'roll') {
+        if (g.winner) return;
+        if (who.seat !== g.turn) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        if (g.players.length < 2) { send(server, { t: 'error', message: 'مستنيين لاعب تاني يدخل.' }); return; }
+        const roll = 1 + Math.floor(Math.random() * 6);
+        g.lastRoll = roll;
+        const p = g.players[who.seat];
+        let pos = p.pos + roll;
+        if (pos > 100) pos = p.pos;
+        const jump = SNAKES[pos];
+        if (jump) pos = jump;
+        p.pos = pos;
+        if (pos === 100) g.winner = p.name;
+        g.turn = (g.turn + 1) % g.players.length;
+        broadcast();
+      } else if (m.t === 'restart') {
+        for (const p of g.players) p.pos = 0;
+        g.turn = 0; g.lastRoll = 0; g.winner = null;
+        broadcast();
+      }
+    });
+    const drop = () => {
+      const who = this.sconns.get(server);
+      if (!who) return;
+      this.sconns.delete(server);
+      if (this.snake) {
+        this.snake.players = this.snake.players.filter((p) => p.id !== who.id);
+        if (this.snake.turn >= this.snake.players.length) this.snake.turn = 0;
+        for (const entry of this.sconns.entries()) send(entry[0], { t: 'state', players: this.snake.players, turn: this.snake.turn, lastRoll: this.snake.lastRoll, winner: this.snake.winner, you: entry[1].seat });
+      }
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async handleCandy(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+    if (!this.cconns) this.cconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    this.cconns.set(server, { name: name });
+    const send = (obj) => { try { server.send(JSON.stringify(obj)); } catch (e) {} };
+    let g = this.candy || null;
+    if (!g) { g = { level: 1, score: 0, moves: CANDY_MOVES, board: candyFreshBoard(), won: false, over: false, msg: '' }; this.candy = g; }
+    const view = () => ({ t: 'state', level: g.level, score: g.score, moves: g.moves, target: candyTarget(g.level),
+      board: g.board, won: g.won, over: g.over, msg: g.msg });
+    const resetLevel = (lv) => { g.level = lv; g.score = 0; g.moves = CANDY_MOVES; g.board = candyFreshBoard(); g.won = false; g.over = false; g.msg = ''; };
+    send(view());
+
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'swap') {
+        if (g.won || g.over || g.moves <= 0) { send({ t: 'error', message: 'المستوى خلص — اضغط المستوى التالي أو إعادة.' }); return; }
+        const a = Number(m.a), b = Number(m.b);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a >= CANDY_W * CANDY_H || b >= CANDY_W * CANDY_H || a === b) return;
+        const ra = Math.floor(a / CANDY_W), ca = a % CANDY_W, rb = Math.floor(b / CANDY_W), cb = b % CANDY_W;
+        if (Math.abs(ra - rb) + Math.abs(ca - cb) !== 1) { send({ t: 'error', message: 'التبديل بين مربعين جنب بعض بس.' }); return; }
+        const tmp = g.board[a]; g.board[a] = g.board[b]; g.board[b] = tmp;
+        if (!candyMatches(g.board).length) {
+          const back = g.board[a]; g.board[a] = g.board[b]; g.board[b] = back;
+          g.msg = 'التبديل ده مش بيعمل صف — جرّب غيره.';
+          send(view());
+          return;
+        }
+        g.moves -= 1;
+        const res = candyResolve(g.board);
+        g.score += res.score;
+        if (!candyHasMove(g.board)) { g.board = candyFreshBoard(); res.reshuffled = true; }
+        g.msg = res.cascades > 1 ? ('سلسلة ×' + res.cascades + ' — ' + res.score + ' نقطة') : ('+' + res.score + ' نقطة');
+        if (res.reshuffled) g.msg += ' — الشبكة اتغيرت عشان مفيش حركة';
+        if (g.score >= candyTarget(g.level)) { g.won = true; g.msg = 'خلصت المستوى! ' + g.score + ' نقطة'; }
+        else if (g.moves <= 0) { g.over = true; g.msg = 'خلصت الحركات — ' + g.score + ' من ' + candyTarget(g.level); }
+        send(view());
+      } else if (m.t === 'restart') {
+        resetLevel(g.level);
+        send(view());
+      } else if (m.t === 'next') {
+        if (!g.won) { send({ t: 'error', message: 'لسه ما خلصتش المستوى.' }); return; }
+        resetLevel(g.level + 1);
+        send(view());
+      } else if (m.t === 'first') {
+        resetLevel(1);
+        send(view());
+      }
+    });
+    server.addEventListener('close', () => { this.cconns.delete(server); });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async handleGame(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error: 'upgrade_required' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.accept();
+
+    if (!this.gconns) this.gconns = new Map();
+    const name = (url.searchParams.get('name') || 'لاعب').slice(0, 24);
+    const me = { id: crypto.randomUUID().slice(0, 6), name };
+
+    let g = this.game || null;
+    if (!g) {
+      g = { board: Array(9).fill(''), turn: 'X', players: {}, winner: null, score: { X: 0, O: 0 } };
+      this.game = g;
+    }
+    let side = null;
+    if (!g.players.X) side = 'X';
+    else if (!g.players.O) side = 'O';
+    if (!side) {
+      try { server.send(JSON.stringify({ t: 'full', message: 'اللعبة دي مليانة — اعمل لعبة جديدة.' })); server.close(); } catch (e) {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    g.players[side] = me.id;
+    this.gconns.set(server, { ...me, side });
+
+    const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
+    const broadcastState = () => {
+      for (const entry of this.gconns.entries()) {
+        send(entry[0], { t: 'state', board: g.board, turn: g.turn, winner: g.winner, you: entry[1].side, score: g.score,
+          players: { X: this.playerName(g.players.X), O: this.playerName(g.players.O) } });
+      }
+    };
+    this.playerName = (id) => {
+      for (const c of (this.gconns || new Map()).values()) if (c.id === id) return c.name;
+      return '';
+    };
+    broadcastState();
+
+    server.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      const who = this.gconns.get(server);
+      if (!who) return;
+      if (m.t === 'move') {
+        const i = Number(m.i);
+        if (!(i >= 0 && i < 9)) return;
+        if (g.winner) return;
+        if (g.turn !== who.side) { send(server, { t: 'error', message: 'مش دورك.' }); return; }
+        if (g.board[i] !== '') return;
+        g.board[i] = who.side;
+        g.winner = winnerOfBoard(g.board);
+        if (!g.winner && g.board.every((c) => c !== '')) g.winner = 'draw';
+        if (g.winner === 'X' || g.winner === 'O') g.score[g.winner] += 1;
+        g.turn = g.turn === 'X' ? 'O' : 'X';
+        broadcastState();
+      } else if (m.t === 'restart') {
+        g.board = Array(9).fill(''); g.turn = 'X'; g.winner = null;
+        broadcastState();
+      } else if (m.t === 'leave') {
+        try { server.close(); } catch (e) {}
+      }
+    });
+
+    const drop = () => {
+      const who = this.gconns.get(server);
+      if (!who) return;
+      this.gconns.delete(server);
+      if (g && g.players[who.side] === who.id) g.players[who.side] = null;
+      for (const entry of this.gconns.entries()) send(entry[0], { t: 'opponent-left', message: 'الطرف التاني خرج من اللعبة.' });
+    };
+    server.addEventListener('close', drop);
+    server.addEventListener('error', drop);
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -1254,6 +1980,36 @@ async function handleRequest(request, env) {
 
     if (url.pathname === '/ws/match') {
       return env.ROOM.get(env.ROOM.idFromName('match')).fetch(request);
+    }
+
+    if (url.pathname === '/ws/game') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('game:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/pool') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('pool:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/domino') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('domino:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/ludo') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('ludo:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/snake') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('snake:' + code)).fetch(request);
+    }
+
+    if (url.pathname === '/ws/candy') {
+      const code = (url.searchParams.get('code') || 'main').replace(/[^a-z0-9]/gi, '').slice(0, 12) || 'main';
+      return env.ROOM.get(env.ROOM.idFromName('candy:' + code)).fetch(request);
     }
 
     if (url.pathname === '/api/rooms' && request.method === 'GET') {
