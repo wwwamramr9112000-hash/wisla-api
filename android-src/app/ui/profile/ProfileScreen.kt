@@ -129,7 +129,10 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(me.user.avatarPath, me.user.name, 72.dp)
             Column(modifier = Modifier.padding(start = 14.dp)) {
-                Text(me.user.name, style = MaterialTheme.typography.titleLarge, color = TextMain)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(me.user.name, style = MaterialTheme.typography.titleLarge, color = TextMain)
+                    if (me.user.verified) Text("  ✔️", color = Teal, fontSize = 13.sp)
+                }
                 Text(me.email, color = TextMuted, fontSize = 13.sp)
                 Text("${me.user.followers} متابع • ${me.user.following} بيتابع", color = TextMuted, fontSize = 13.sp)
             }

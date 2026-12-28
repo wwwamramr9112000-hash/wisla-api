@@ -217,7 +217,10 @@ private fun PersonCard(p: JSONObject, onHi: () -> Unit, onChat: () -> Unit) {
                 }
             }
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
-                Text(name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    if (p.optBoolean("verified")) Text("  ✔️", color = Teal, fontSize = 12.sp)
+                }
                 Text(
                     listOfNotNull(
                         if (age > 0) age.toString() + " سنة" else null,

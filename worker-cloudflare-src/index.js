@@ -136,7 +136,9 @@ async function publicUser(env, row, viewerId, interestMap) {
     isFollowing = !!f;
   }
   return {
-    id: row.id, name: row.name, bio: row.bio, language: row.language,
+    id: row.id, name: row.name, bio: row.bio, language: row.language, verified: !!row.verified,
+    gender: row.gender || '', country: row.country || '',
+    photos: ((await env.DB.prepare('SELECT media_id FROM user_photos WHERE user_id = ? ORDER BY position').bind(row.id).all()).results || []).map(function (r) { return '/media/' + r.media_id; }),
     avatarUrl: row.avatar_media_id ? '/media/' + row.avatar_media_id : null,
     interests: row.show_interests ? interests : [],
     isFollowing,
@@ -1042,6 +1044,7 @@ function discoverJson(row, photos, interests, online) {
     photos: (photos || []).map(function (m) { return '/media/' + m; }),
     interests: interests || [],
     gender: row.gender || '', country: row.country || '',
+    verified: !!row.verified,
     online: !!online, following: !!row.following,
   };
 }
@@ -1056,7 +1059,7 @@ route('GET', '/api/discover', async (req, env) => {
   const interest = (url.searchParams.get('interest') || '').trim().slice(0, 40);
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 20));
 
-  let sql = "SELECT u.id, u.name, u.bio, u.birth_year, u.avatar_media_id, u.gender, u.country, u.last_seen,"
+  let sql = "SELECT u.id, u.name, u.bio, u.birth_year, u.avatar_media_id, u.gender, u.country, u.last_seen, u.verified,"
     + " (SELECT COUNT(*) FROM follows f WHERE f.follower_id = ? AND f.followee_id = u.id) AS following"
     + " FROM users u WHERE u.deleted_at IS NULL AND u.id <> ?"
     + " AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))";
@@ -1158,7 +1161,7 @@ route('GET', '/api/leaderboard', async (req, env) => {
 const POST_VIS = { everyone: 1, followers: 1, friends: 1 };
 const MAX_POST_MEDIA = 4;
 
-const POST_SELECT = "SELECT p.id, p.author_id, p.body, p.visibility, p.created_at, u.name AS author_name, u.avatar_media_id AS author_avatar,"
+const POST_SELECT = "SELECT p.id, p.author_id, p.body, p.visibility, p.created_at, u.name AS author_name, u.avatar_media_id AS author_avatar, u.verified AS author_verified,"
   + " (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS likes,"
   + " (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id AND c.deleted_at IS NULL) AS comments,"
   + " (SELECT COUNT(*) FROM post_shares s WHERE s.post_id = p.id) AS shares,"
@@ -1170,6 +1173,7 @@ function postJson(row, media) {
   return {
     id: row.id, authorId: row.author_id, authorName: row.author_name,
     authorAvatar: row.author_avatar ? '/media/' + row.author_avatar : null,
+    authorVerified: !!row.author_verified,
     body: row.body, visibility: row.visibility, createdAt: row.created_at,
     likes: row.likes || 0, comments: row.comments || 0, shares: row.shares || 0,
     liked: !!row.liked, followingAuthor: !!row.following_author,
@@ -1379,8 +1383,8 @@ route('GET', '/api/admin/users', async (req, env) => {
   const url = new URL(req.url);
   const q = (url.searchParams.get('q') || '').trim().toLowerCase();
   const rows = q
-    ? (await env.DB.prepare('SELECT id, email, name, role, blocked_admin, created_at FROM users WHERE lower(name) LIKE ? OR lower(email) LIKE ? ORDER BY created_at DESC LIMIT 60').bind('%' + q + '%', '%' + q + '%').all()).results || []
-    : (await env.DB.prepare('SELECT id, email, name, role, blocked_admin, created_at FROM users ORDER BY created_at DESC LIMIT 60').all()).results || [];
+    ? (await env.DB.prepare('SELECT id, email, name, role, blocked_admin, verified, created_at FROM users WHERE lower(name) LIKE ? OR lower(email) LIKE ? ORDER BY created_at DESC LIMIT 60').bind('%' + q + '%', '%' + q + '%').all()).results || []
+    : (await env.DB.prepare('SELECT id, email, name, role, blocked_admin, verified, created_at FROM users ORDER BY created_at DESC LIMIT 60').all()).results || [];
   const states = (await env.DB.prepare('SELECT * FROM mod_state').all()).results || [];
   const byId = {};
   for (const st of states) byId[st.user_id] = st;
@@ -1388,7 +1392,7 @@ route('GET', '/api/admin/users', async (req, env) => {
   return json({ users: rows.map((r) => {
     const st = byId[r.id] || {};
     return {
-      id: r.id, name: r.name, email: r.email, role: r.role || 'user',
+      id: r.id, name: r.name, email: r.email, role: r.role || 'user', verified: !!r.verified,
       banned: !!r.blocked_admin || !!(st.banned_until && Date.parse(st.banned_until) > now),
       muted: !!(st.muted_until && Date.parse(st.muted_until) > now),
       mutedUntil: st.muted_until || null,
@@ -1503,6 +1507,18 @@ route('POST', '/api/admin/reports/resolve', async (req, env) => {
   await env.DB.prepare('UPDATE reports SET status = ? WHERE id = ?').bind(status, id).run();
   await logMod(env, gate.me, 'report:' + status, row.target_id || '', '', 'بلاغ ' + row.reason);
   return json({ ok: true, id: id, status: status });
+});
+
+route('POST', '/api/admin/verify', async (req, env) => {
+  const gate = await requireRole(req, env, 'admin');
+  const body = await readJson(req);
+  const userId = cleanText(body.userId, 80, 'userId');
+  const on = !!body.verified;
+  const row = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(userId).first();
+  if (!row) fail(404, 'not_found', 'المستخدم مش موجود');
+  await env.DB.prepare('UPDATE users SET verified = ? WHERE id = ?').bind(on ? 1 : 0, userId).run();
+  await logMod(env, gate.me, on ? 'verify' : 'unverify', userId, row.name, on ? 'اتوثّق' : 'اتشال التوثيق');
+  return json({ ok: true, userId: userId, verified: on });
 });
 
 route('GET', '/api/admin/audit', async (req, env) => {

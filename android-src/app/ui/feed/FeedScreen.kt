@@ -230,7 +230,10 @@ private fun PostCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(avatar, name, 38.dp)
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
-                Text(name, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    if (post.optBoolean("authorVerified")) Text("  ✔️", color = Teal, fontSize = 11.sp)
+                }
                 Text(whenLabel(post.optString("createdAt")), color = TextMuted, fontSize = 11.5.sp)
             }
             Text(

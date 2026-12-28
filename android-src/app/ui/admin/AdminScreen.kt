@@ -266,6 +266,16 @@ fun AdminScreen(onBack: () -> Unit) {
                         OutlinedButton(onClick = { moderate("unmute", target.optString("id")) }) { Text("فك الكتم", fontSize = 12.sp) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                runCatching { api.adminVerify(target.optString("id"), !target.optBoolean("verified")) }
+                                note = if (target.optBoolean("verified")) "اتشال التوثيق" else "اتوثّق ✔️"
+                                picked = null
+                                refresh()
+                            }
+                        }) { Text(if (target.optBoolean("verified")) "شيل التوثيق" else "وثّق ✔️", color = Teal, fontSize = 12.sp) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = { moderate("kick", target.optString("id")) }) { Text("اطرده من الغرف", fontSize = 12.sp) }
                         OutlinedButton(onClick = { moderate("ban", target.optString("id"), 0, "حظر من التطبيق") }) { Text("حظر", color = Danger, fontSize = 12.sp) }
                         OutlinedButton(onClick = { moderate("unban", target.optString("id")) }) { Text("فك الحظر", fontSize = 12.sp) }
