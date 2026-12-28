@@ -158,6 +158,10 @@ async function currentUser(req, env) {
   const row = await env.DB.prepare('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL').bind(claims.uid).first();
   if (!row) fail(401, 'unauthorized', 'الحساب مش موجود');
   if (row.blocked_admin) fail(403, 'banned', 'الحساب موقوف من الإشراف');
+  try {
+    const st = await env.DB.prepare('SELECT banned_until FROM mod_state WHERE user_id = ?').bind(row.id).first();
+    if (st && st.banned_until && Date.parse(st.banned_until) > Date.now()) fail(403, 'banned', 'الحساب موقوف مؤقتًا');
+  } catch (e) {}
   return row;
 }
 
@@ -280,9 +284,14 @@ route('POST', '/api/auth/register', async (req, env, params, ctx) => {
   if (name.length < 2) fail(400, 'invalid_name', 'الاسم قصير أوي');
   const password = typeof body.password === 'string' ? body.password : '';
   if (password.length < 8) fail(400, 'weak_password', 'الباسورد لازم ٨ حروف على الأقل');
-  const birthYear = Number(body.birthYear);
+  let birthYear = Number(body.birthYear);
   const thisYear = new Date().getFullYear();
-  if (!Number.isInteger(birthYear) || birthYear < thisYear - 100 || birthYear > thisYear) fail(400, 'invalid_birth_year', 'سنة الميلاد غير صحيحة');
+  const exactAge = ageFromBirthDate(body.birthDate);
+  if (exactAge !== null) {
+    if (exactAge < 18) fail(403, 'underage', 'التطبيق لسن ١٨ سنة أو أكثر');
+    birthYear = thisYear - exactAge;
+  }
+  if (!Number.isInteger(birthYear) || birthYear < thisYear - 100 || birthYear > thisYear) fail(400, 'invalid_birth_year', 'تاريخ الميلاد غير صحيح');
   if (thisYear - birthYear < 18) fail(403, 'underage', 'التطبيق لسن ١٨ سنة أو أكثر');
   const existing = await env.DB.prepare('SELECT 1 AS x FROM users WHERE email = ?').bind(email).first();
   if (existing) fail(409, 'email_taken', 'الإيميل ده مسجّل قبل كده');
@@ -305,6 +314,11 @@ route('POST', '/api/auth/login', async (req, env) => {
   const password = typeof body.password === 'string' ? body.password : '';
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND deleted_at IS NULL').bind(email).first();
   if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) fail(401, 'bad_credentials', 'الإيميل أو الباسورد غلط');
+  if (row.blocked_admin) fail(403, 'banned', 'الحساب موقوف من الإشراف');
+  try {
+    const st = await env.DB.prepare('SELECT banned_until FROM mod_state WHERE user_id = ?').bind(row.id).first();
+    if (st && st.banned_until && Date.parse(st.banned_until) > Date.now()) fail(403, 'banned', 'الحساب موقوف مؤقتًا');
+  } catch (e) {}
   return json({ token: await issueToken(env.WISLA_JWT_SECRET, row.id), user: await publicUser(env, row, row.id, await interestsFor(env, [row.id])), consentAccepted: !!row.terms_accepted_at });
 });
 
@@ -489,6 +503,17 @@ route('DELETE', '/api/blocks/:id', async (req, env, params) => {
   return json({ blocked: false });
 });
 
+route('POST', '/api/reports/underage', async (req, env) => {
+  const me = await currentUser(req, env);
+  const body = await readJson(req);
+  const target = cleanText(body.userId, 80, 'userId');
+  if (!target || target === me.id) fail(400, 'invalid', 'اختار حساب تاني');
+  rateLimit('underage:' + me.id, 10, 3600000);
+  await env.DB.prepare('INSERT INTO reports (id, reporter_id, target_type, target_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(uid(), me.id, 'user', target, 'underage', 'بلاغ قاصر — أولوية قصوى', nowIso()).run();
+  return json({ ok: true, message: 'تم البلاغ، الإشراف هيراجعه بأولوية قصوى.' }, 201);
+});
+
 route('POST', '/api/reports', async (req, env) => {
   const me = await currentUser(req, env);
   const body = await readJson(req);
@@ -577,6 +602,8 @@ route('GET', '/api/conversations/:id/messages', async (req, env, params) => {
 
 route('POST', '/api/conversations/:id/messages', async (req, env, params, ctx) => {
   const me = await currentUser(req, env);
+  const muteRow = await env.DB.prepare('SELECT muted_until FROM mod_state WHERE user_id = ?').bind(me.id).first();
+  if (muteRow && muteRow.muted_until && Date.parse(muteRow.muted_until) > Date.now()) fail(403, 'muted', 'أنت مكتوم من الإشراف مؤقتًا');
   if (!(await memberOf(env, params.id, me.id))) fail(403, 'forbidden', 'مش عضو في المحادثة دي');
   rateLimit('msg:' + me.id, 120, 60000);
   const peerBlocked = await env.DB.prepare(
@@ -625,11 +652,27 @@ route('GET', '/api/ice', async (req, env) => {
 });
 
 
+
+function ageFromBirthDate(str) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ''));
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const now = new Date();
+  let age = now.getUTCFullYear() - y;
+  const beforeBirthday = (now.getUTCMonth() + 1) < mo || ((now.getUTCMonth() + 1) === mo && now.getUTCDate() < d);
+  if (beforeBirthday) age -= 1;
+  return age;
+}
+
 /* ---------------------------------------------- فلترة المحتوى الممنوع */
 const BANNED_PHRASES = [
   'سكس اطفال', 'سكس أطفال', 'جنس اطفال', 'جنس أطفال', 'اطفال عرايا', 'أطفال عرايا',
   'child porn', 'childporn', 'cp pedo', 'pedo', 'pedophile', 'underage sex', 'loli',
   'اقتل', 'هقتلك', 'هذبحك', 'i will kill you',
+  'ابعتلي صورك', 'تعالى خاص يا صغير', 'انتي عندك كام سنة يا حبيبي',
+  'sexting', 'nude', 'nudes', 'onlyfans', 'snapchat sexting',
+  'تحويل فودافون', 'ابعتلي كود', 'فودافون كاش', 'instapay', 'محفظة الكود',
 ];
 function blockedText(text) {
   if (!text) return null;
@@ -692,6 +735,25 @@ route('POST', '/api/calls/random', async (req, env) => {
   const id = uid();
   await env.DB.prepare('INSERT INTO calls (id, kind, a_id, b_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, 'random', me.id, null, 'waiting', now, now).run();
   return json({ call: { id, kind: 'random', status: 'waiting', role: 'caller', peerId: null, updatedAt: now }, matched: false }, 201);
+});
+
+route('GET', '/api/calls/incoming', async (req, env) => {
+  const me = await currentUser(req, env);
+  const since = new Date(Date.now() - 90000).toISOString();
+  const row = await env.DB.prepare(
+    "SELECT * FROM calls WHERE b_id = ? AND status = 'ringing' AND created_at > ? ORDER BY created_at DESC LIMIT 1"
+  ).bind(me.id, since).first();
+  if (!row) return json({ call: null });
+  const caller = await env.DB.prepare('SELECT id, name FROM users WHERE id = ?').bind(row.a_id).first();
+  return json({
+    call: {
+      id: row.id,
+      kind: row.kind,
+      fromId: row.a_id,
+      fromName: (caller && caller.name) || 'مستخدم',
+      createdAt: row.created_at,
+    },
+  });
 });
 
 route('GET', '/api/calls/:id', async (req, env, params) => {
@@ -957,6 +1019,207 @@ route('POST', '/admin/action', async (req, env) => {
   }
   const { rows, stats, contactRows } = await adminData(env);
   return html(adminPage(env, key, rows, stats, note, contactRows));
+});
+
+/* ------------------------------------------------------------------- admin */
+const ROLE_RANK = { user: 0, moderator: 1, admin: 2 };
+const ROLE_AR = { user: 'مستخدم', moderator: 'مشرف', admin: 'أدمن' };
+
+function ownerEmails(env) {
+  return String(env.OWNER_EMAILS || 'www.amramr9112000@gmail.com')
+    .split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+}
+
+async function roleOf(env, row) {
+  let role = row.role || 'user';
+  if (role !== 'admin' && ownerEmails(env).includes(String(row.email || '').toLowerCase())) {
+    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = ?").bind(row.id).run();
+    role = 'admin';
+  }
+  return role;
+}
+
+async function modStateOf(env, userId) {
+  const row = await env.DB.prepare('SELECT muted_until, banned_until FROM mod_state WHERE user_id = ?').bind(userId).first();
+  const now = Date.now();
+  return {
+    muted: !!(row && row.muted_until && Date.parse(row.muted_until) > now),
+    banned: !!(row && row.banned_until && Date.parse(row.banned_until) > now),
+    mutedUntil: row ? row.muted_until : null,
+    bannedUntil: row ? row.banned_until : null,
+  };
+}
+
+async function requireRole(req, env, min) {
+  const me = await currentUser(req, env);
+  const role = await roleOf(env, me);
+  if ((ROLE_RANK[role] || 0) < ROLE_RANK[min]) fail(403, 'forbidden', 'مالكش صلاحية للخطوة دي');
+  return { me: me, role: role };
+}
+
+async function logMod(env, actor, action, targetId, targetLabel, note) {
+  try {
+    await env.DB.prepare('INSERT INTO mod_actions (id, actor_id, actor_name, action, target_user_id, target_label, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(uid(), actor.id, actor.name || '', action, targetId || '', targetLabel || '', note || '', nowIso()).run();
+  } catch (e) {}
+}
+
+async function kickFromRooms(env, owner) {
+  const base = env.ROOMS_URL || 'https://wisla-rooms.amramr9112000.workers.dev';
+  try {
+    const res = await fetch(base + '/admin/kick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-key': String(env.ROOMS_ADMIN_KEY || '') },
+      body: JSON.stringify({ owner: owner, minutes: 15 }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, kicked: data.kicked || 0 };
+  } catch (e) { return { ok: false, kicked: 0 }; }
+}
+
+route('GET', '/api/admin/me', async (req, env) => {
+  const me = await currentUser(req, env);
+  const role = await roleOf(env, me);
+  const st = await modStateOf(env, me.id);
+  return json({ role: role, roleLabel: ROLE_AR[role] || role, canModerate: (ROLE_RANK[role] || 0) >= 1,
+    canAdmin: (ROLE_RANK[role] || 0) >= 2, muted: st.muted, mutedUntil: st.mutedUntil });
+});
+
+route('GET', '/api/admin/users', async (req, env) => {
+  await requireRole(req, env, 'admin');
+  const url = new URL(req.url);
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  const rows = q
+    ? (await env.DB.prepare('SELECT id, email, name, role, blocked_admin, created_at FROM users WHERE lower(name) LIKE ? OR lower(email) LIKE ? ORDER BY created_at DESC LIMIT 60').bind('%' + q + '%', '%' + q + '%').all()).results || []
+    : (await env.DB.prepare('SELECT id, email, name, role, blocked_admin, created_at FROM users ORDER BY created_at DESC LIMIT 60').all()).results || [];
+  const states = (await env.DB.prepare('SELECT * FROM mod_state').all()).results || [];
+  const byId = {};
+  for (const st of states) byId[st.user_id] = st;
+  const now = Date.now();
+  return json({ users: rows.map((r) => {
+    const st = byId[r.id] || {};
+    return {
+      id: r.id, name: r.name, email: r.email, role: r.role || 'user',
+      banned: !!r.blocked_admin || !!(st.banned_until && Date.parse(st.banned_until) > now),
+      muted: !!(st.muted_until && Date.parse(st.muted_until) > now),
+      mutedUntil: st.muted_until || null,
+      createdAt: r.created_at,
+    };
+  }) });
+});
+
+route('POST', '/api/admin/role', async (req, env) => {
+  const gate = await requireRole(req, env, 'admin');
+  const body = await readJson(req);
+  const targetId = cleanText(body.userId, 80, 'userId');
+  const role = ['user', 'moderator', 'admin'].includes(body.role) ? body.role : null;
+  if (!role) fail(400, 'invalid', 'الدور غير معروف');
+  const row = await env.DB.prepare('SELECT id, name, email, role FROM users WHERE id = ?').bind(targetId).first();
+  if (!row) fail(404, 'not_found', 'المستخدم مش موجود');
+  if (targetId === gate.me.id && role !== 'admin') fail(400, 'invalid', 'مش ممكن تشيل صلاحية الأدمن من نفسك');
+  if (row.role === 'admin' && role !== 'admin' && ownerEmails(env).includes(String(row.email || '').toLowerCase())) {
+    fail(400, 'invalid', 'صاحب التطبيق لازم يفضل أدمن');
+  }
+  await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(role, targetId).run();
+  await logMod(env, gate.me, 'role:' + role, targetId, row.name, 'الدور بقى ' + (ROLE_AR[role] || role));
+  return json({ ok: true, userId: targetId, role: role });
+});
+
+route('POST', '/api/admin/moderate', async (req, env) => {
+  const gate = await requireRole(req, env, 'moderator');
+  const body = await readJson(req);
+  const action = String(body.action || '');
+  const minutes = Math.min(43200, Math.max(0, Number(body.minutes) || 0));
+  const reason = typeof body.reason === 'string' ? cleanText(body.reason, 200, 'reason') : '';
+  const targetId = body.userId ? cleanText(body.userId, 80, 'userId') : '';
+  let target = null;
+  if (targetId) target = await env.DB.prepare('SELECT id, name, email, role FROM users WHERE id = ?').bind(targetId).first();
+  const needsTarget = ['mute', 'unmute', 'ban', 'unban', 'kick', 'warn'].includes(action);
+  if (needsTarget && !target) fail(404, 'not_found', 'المستخدم مش موجود');
+  if (target) {
+    const mine = ROLE_RANK[gate.role] || 0;
+    const theirs = ROLE_RANK[target.role || 'user'] || 0;
+    if (theirs >= mine && target.id !== gate.me.id) fail(403, 'forbidden', 'مش ممكن تعمل ده مع حد في نفس مستواك أو أعلى');
+    if (target.id === gate.me.id && action !== 'warn') fail(400, 'invalid', 'مش ممكن تعمل ده مع نفسك');
+  }
+  const now = Date.now();
+  let note = '';
+  if (action === 'mute') {
+    const until = new Date(now + (minutes || 60) * 60000).toISOString();
+    await env.DB.prepare('INSERT INTO mod_state (user_id, muted_until, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET muted_until = ?, updated_at = ?')
+      .bind(target.id, until, nowIso(), until, nowIso()).run();
+    note = 'كتم لحد ' + until + (reason ? ' — ' + reason : '');
+  } else if (action === 'unmute') {
+    await env.DB.prepare('UPDATE mod_state SET muted_until = NULL, updated_at = ? WHERE user_id = ?').bind(nowIso(), target.id).run();
+    note = 'فك الكتم';
+  } else if (action === 'ban') {
+    const until = minutes ? new Date(now + minutes * 60000).toISOString() : null;
+    await env.DB.prepare('INSERT INTO mod_state (user_id, banned_until, reason, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET banned_until = ?, reason = ?, updated_at = ?')
+      .bind(target.id, until, reason, nowIso(), until, reason, nowIso()).run();
+    if (!minutes) await env.DB.prepare('UPDATE users SET blocked_admin = 1 WHERE id = ?').bind(target.id).run();
+    note = (minutes ? 'حظر مؤقت لحد ' + until : 'حظر دائم') + (reason ? ' — ' + reason : '');
+  } else if (action === 'unban') {
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET blocked_admin = 0 WHERE id = ?').bind(target.id),
+      env.DB.prepare('UPDATE mod_state SET banned_until = NULL, updated_at = ? WHERE user_id = ?').bind(nowIso(), target.id),
+    ]);
+    note = 'فك الحظر';
+  } else if (action === 'kick') {
+    const res = await kickFromRooms(env, target.id);
+    note = 'طرد من الغرف — اتصالات مقفولة: ' + res.kicked;
+  } else if (action === 'warn') {
+    note = 'إنذار' + (reason ? ': ' + reason : '');
+  } else if (action === 'delete_message') {
+    const messageId = cleanText(body.messageId, 80, 'messageId');
+    const msg = await env.DB.prepare('SELECT id, sender_id, body FROM messages WHERE id = ?').bind(messageId).first();
+    if (!msg) fail(404, 'not_found', 'الرسالة مش موجودة');
+    await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(messageId).run();
+    await logMod(env, gate.me, 'delete_message', msg.sender_id, '', 'اتحذفت رسالة: ' + String(msg.body || '').slice(0, 80));
+    return json({ ok: true, action: action, deleted: messageId });
+  } else {
+    fail(400, 'invalid', 'الإجراء غير معروف');
+  }
+  await logMod(env, gate.me, action, target ? target.id : '', target ? target.name : '', note);
+  return json({ ok: true, action: action, note: note });
+});
+
+route('GET', '/api/admin/reports', async (req, env) => {
+  await requireRole(req, env, 'moderator');
+  const url = new URL(req.url);
+  const status = ['open', 'resolved', 'dismissed'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'open';
+  const rows = (await env.DB.prepare(
+    'SELECT r.id, r.reporter_id, r.target_type, r.target_id, r.reason, r.details, r.created_at, r.status, u.name AS target_name, u.email AS target_email FROM reports r LEFT JOIN users u ON u.id = r.target_id WHERE r.status = ? ORDER BY r.created_at DESC LIMIT 80'
+  ).bind(status).all()).results || [];
+  return json({ reports: rows.map((r) => ({
+    id: r.id, reporterId: r.reporter_id, targetType: r.target_type, targetId: r.target_id,
+    targetName: r.target_name || '', targetEmail: r.target_email || '',
+    reason: r.reason, details: r.details, createdAt: r.created_at, status: r.status,
+  })) });
+});
+
+route('POST', '/api/admin/reports/resolve', async (req, env) => {
+  const gate = await requireRole(req, env, 'moderator');
+  const body = await readJson(req);
+  const id = cleanText(body.id, 80, 'id');
+  const status = body.status === 'dismissed' ? 'dismissed' : 'resolved';
+  const row = await env.DB.prepare('SELECT id, target_id, reason FROM reports WHERE id = ?').bind(id).first();
+  if (!row) fail(404, 'not_found', 'البلاغ مش موجود');
+  await env.DB.prepare('UPDATE reports SET status = ? WHERE id = ?').bind(status, id).run();
+  await logMod(env, gate.me, 'report:' + status, row.target_id || '', '', 'بلاغ ' + row.reason);
+  return json({ ok: true, id: id, status: status });
+});
+
+route('GET', '/api/admin/audit', async (req, env) => {
+  const gate = await requireRole(req, env, 'moderator');
+  const url = new URL(req.url);
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 80));
+  const rows = (ROLE_RANK[gate.role] >= 2
+    ? await env.DB.prepare('SELECT * FROM mod_actions ORDER BY created_at DESC LIMIT ?').bind(limit).all()
+    : await env.DB.prepare('SELECT * FROM mod_actions WHERE actor_id = ? ORDER BY created_at DESC LIMIT ?').bind(gate.me.id, limit).all()).results || [];
+  return json({ actions: rows.map((r) => ({
+    id: r.id, actorId: r.actor_id, actorName: r.actor_name, action: r.action,
+    targetUserId: r.target_user_id, targetLabel: r.target_label, note: r.note, createdAt: r.created_at,
+  })) });
 });
 
 /* --------------------------------------------------------------- entrypoint */

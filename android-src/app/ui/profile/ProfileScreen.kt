@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisla.app.data.Me
+import com.wisla.app.ui.admin.AdminScreen
 import com.wisla.app.ui.components.Avatar
 import com.wisla.app.ui.components.ErrorBanner
 import com.wisla.app.ui.components.PrimaryButton
@@ -57,6 +58,17 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
     var followersOnly by remember(me.user.id) { mutableStateOf(me.privacy.allowMessagesFrom == "followers") }
     var confirmDelete by remember { mutableStateOf(false) }
     var pushOn by remember { mutableStateOf(AppGraph.session.pushEnabled) }
+    var adminOpen by remember { mutableStateOf(false) }
+    var adminRole by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        adminRole = runCatching { AppGraph.api.adminMe().optString("role") }.getOrDefault("")
+    }
+
+    if (adminOpen) {
+        AdminScreen(onBack = { adminOpen = false })
+        return
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
@@ -137,6 +149,12 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
         })
 
         Text("الحساب", style = MaterialTheme.typography.titleMedium, color = TextMain, modifier = Modifier.padding(top = 8.dp))
+        if (adminRole == "admin" || adminRole == "moderator") {
+            OutlinedButton(onClick = { adminOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (adminRole == "admin") "الإدارة" else "الإشراف")
+            }
+        }
+
         OutlinedButton(onClick = { vm.logout() }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الخروج") }
         OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
             Text("حذف حسابي", color = Danger)

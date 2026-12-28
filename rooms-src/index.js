@@ -302,6 +302,22 @@ export class Room {
       return json({ ok: true });
     }
 
+    if (url.pathname === '/kick' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const owner = String(b.owner || '');
+      const minutes = Math.min(1440, Math.max(1, Number(b.minutes) || 15));
+      if (!owner) return json({ kicked: 0 });
+      this.kicked = this.kicked || new Map();
+      this.kicked.set(owner, Date.now() + minutes * 60000);
+      let kicked = 0;
+      for (const entry of this.conns.entries()) {
+        if (entry[1].owner !== owner) continue;
+        try { entry[0].send(JSON.stringify({ t: 'kicked' })); entry[0].close(); } catch (e) {}
+        kicked++;
+      }
+      return json({ kicked: kicked });
+    }
+
     if (url.pathname === '/ws/match') return this.handleMatch(request, url);
 
     if (url.pathname === '/ws/game') return this.handleGame(request, url);
@@ -331,6 +347,25 @@ export class Room {
     const id = crypto.randomUUID().slice(0, 8);
     const name = (url.searchParams.get('name') || 'زائر').slice(0, 24);
     const owner = (url.searchParams.get('owner') || '').slice(0, 40);
+    const kickedUntil = (this.kicked && this.kicked.get(owner)) || 0;
+    let muteUntil = 0;
+    if (owner) {
+      try {
+        const st = await this.env.DB.prepare('SELECT muted_until, banned_until FROM mod_state WHERE user_id = ?').bind(owner).first();
+        const usr = await this.env.DB.prepare('SELECT blocked_admin FROM users WHERE id = ?').bind(owner).first();
+        const banned = !!(usr && usr.blocked_admin) || !!(st && st.banned_until && Date.parse(st.banned_until) > Date.now());
+        if (kickedUntil > Date.now() || banned) {
+          const p1 = new WebSocketPair();
+          p1[1].accept();
+          try {
+            p1[1].send(JSON.stringify({ t: 'error', message: banned ? 'الحساب موقوف من الإشراف.' : 'اتطردت من الغرفة مؤقتًا — استنى ربع ساعة.' }));
+            p1[1].close();
+          } catch (e) {}
+          return new Response(null, { status: 101, webSocket: p1[0] });
+        }
+        muteUntil = st && st.muted_until ? Date.parse(st.muted_until) : 0;
+      } catch (e) {}
+    }
     const title = (await this.state.storage.get('title')) || 'غرفة';
     const locked = !!(await this.state.storage.get('locked'));
     let hostId = await this.state.storage.get('hostId');
@@ -355,7 +390,7 @@ export class Room {
         vip = vipLevel((spent && spent.s) || 0);
       } catch (e) {}
     }
-    this.conns.set(server, { id, name, mic: false, owner, vip });
+    this.conns.set(server, { id, name, mic: false, owner, vip, muteUntil });
 
     const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
     const mods = (await this.state.storage.get('mods')) || [];
@@ -371,6 +406,10 @@ export class Room {
       if (!me) return;
 
       if (msg.t === 'chat') {
+        if (me.muteUntil && me.muteUntil > Date.now()) {
+          send(server, { t: 'error', message: 'أنت مكتوم من الإشراف مؤقتًا.' });
+          return;
+        }
         const nowC = Date.now();
         me.chatTimes = (me.chatTimes || []).filter(function (t) { return nowC - t < 10000; });
         if (me.chatTimes.length >= 12) { send(server, { t: 'error', message: 'بتبعت بسرعة كبيرة — استنى ثانية.' }); return; }
@@ -1971,6 +2010,30 @@ export default {
 
 async function handleRequest(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname === '/admin/kick' && request.method === 'POST') {
+      const key = request.headers.get('x-admin-key') || '';
+      if (!env.ADMIN_KEY || key !== env.ADMIN_KEY) return json({ error: 'forbidden' }, 403);
+      const body = await request.json().catch(() => ({}));
+      const owner = String(body.owner || '').slice(0, 40);
+      if (!owner) return json({ error: 'owner_required' }, 400);
+      const minutes = Math.min(1440, Math.max(1, Number(body.minutes) || 15));
+      let kicked = 0, roomCount = 0;
+      try {
+        const lobby = env.ROOM.get(env.ROOM.idFromName('lobby'));
+        const data = await (await lobby.fetch('https://do/rooms', { method: 'GET' })).json();
+        const list = (data.rooms || []).slice(0, 100);
+        roomCount = list.length;
+        for (const r of list) {
+          try {
+            const res = await env.ROOM.get(env.ROOM.idFromName('room:' + r.id)).fetch('https://do/kick', { method: 'POST', body: JSON.stringify({ owner: owner, minutes: minutes }) });
+            const d = await res.json().catch(() => ({}));
+            kicked += d.kicked || 0;
+          } catch (e) {}
+        }
+      } catch (e) {}
+      return json({ kicked: kicked, rooms: roomCount });
+    }
 
     if (url.pathname === '/ws') {
       const roomId = url.searchParams.get('room') || '';
