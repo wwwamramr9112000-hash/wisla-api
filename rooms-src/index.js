@@ -568,6 +568,10 @@ export class Room {
       if (!me) return;
       this.conns.delete(server);
       this.broadcast({ t: 'peer-leave', id: me.id });
+      // لو المضيف خرج، الغرفة تفضل مفتوحة وأول واحد يدخل بعد كده يبقى مضيف.
+      this.state.storage.get('hostId').then((hostId) => {
+        if (hostId && hostId === me.id) return this.state.storage.delete('hostId');
+      }).catch(() => {});
     };
     server.addEventListener('close', drop);
     server.addEventListener('error', drop);

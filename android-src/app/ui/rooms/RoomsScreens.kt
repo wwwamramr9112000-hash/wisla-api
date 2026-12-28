@@ -137,6 +137,7 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
     val gifts by vm.gifts.collectAsState()
     val hands by vm.hands.collectAsState()
     val reconnecting by vm.reconnecting.collectAsState()
+    val offline by vm.offline.collectAsState()
     val lockedSeats by vm.lockedSeats.collectAsState()
 
     var pickingOpp by remember { mutableStateOf(false) }
@@ -185,6 +186,16 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("بنحاول نرجّعك للغرفة…", color = Teal, fontSize = 12.sp)
+            }
+        }
+        if (offline) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp).background(SurfaceHigh, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("الاتصال واقع", color = Danger, fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { vm.retryConnect() }) { Text("جرّب تاني", color = Teal, fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
             }
         }
 
@@ -367,8 +378,7 @@ fun RoomScreen(vm: RoomsViewModel, onBack: () -> Unit) {
                 Column(
                     Modifier.background(SurfaceHigh, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
                         .clickable {
-                            val target = seated.firstOrNull { it.id != myId }?.id ?: ""
-                            if (target.isBlank()) vm.showNotice("محتاج حد على المايك عشان تبعتله هدية.") else vm.sendGift(target, g.id)
+                            vm.showNotice("اختار مين تهديه: اضغط على أي حد في المقاعد الأول.")
                         },
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {

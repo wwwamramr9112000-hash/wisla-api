@@ -83,6 +83,9 @@ class RoomsViewModel(
     private val _reconnecting = MutableStateFlow(false)
     val reconnecting: StateFlow<Boolean> = _reconnecting
 
+    private val _offline = MutableStateFlow(false)
+    val offline: StateFlow<Boolean> = _offline
+
     private val _hands = MutableStateFlow<Set<String>>(emptySet())
     val hands: StateFlow<Set<String>> = _hands
 
@@ -160,7 +163,8 @@ class RoomsViewModel(
         ws = null
         if (retries >= 6) {
             _reconnecting.value = false
-            _notice.value = "مش قادر أرجع للغرفة دلوقتي — اتأكد من النت وادخل تاني."
+            _offline.value = true
+            _notice.value = "مش قادر أرجع للغرفة — اتأكد من النت واضغط «جرّب تاني»."
             return
         }
         _reconnecting.value = true
@@ -172,6 +176,16 @@ class RoomsViewModel(
             delay(wait)
             if (!manualLeave && roomId.isNotBlank()) connect()
         }
+    }
+
+    /** زرار «جرّب تاني» بعد ما المحاولات التلقائية تخلص. */
+    fun retryConnect() {
+        if (roomId.isBlank()) return
+        retries = 0
+        _offline.value = false
+        _reconnecting.value = true
+        _notice.value = null
+        connect()
     }
 
     /** لما التطبيق يرجع من الخلفية. */
@@ -188,6 +202,7 @@ class RoomsViewModel(
         roomTitle = ""
         retries = 0
         _reconnecting.value = false
+        _offline.value = false
         wantedMic = false
         wantedHand = false
         _hands.value = emptySet()
@@ -305,6 +320,7 @@ class RoomsViewModel(
             "welcome" -> {
                 retries = 0
                 _reconnecting.value = false
+                _offline.value = false
                 val meId = m.optString("you")
                 _myId.value = meId
                 _hostId.value = m.optString("hostId")
