@@ -37,11 +37,13 @@ import com.wisla.app.AppGraph
 import com.wisla.app.data.Me
 import com.wisla.app.ui.auth.AuthScreen
 import com.wisla.app.ui.auth.ConsentScreen
+import com.wisla.app.ui.components.WislaBackground
 import com.wisla.app.ui.call.CallScreen
 import com.wisla.app.ui.call.IncomingCallScreen
 import com.wisla.app.ui.chat.ChatThreadScreen
 import com.wisla.app.ui.chat.ChatsListScreen
 import com.wisla.app.ui.discover.DiscoverScreen
+import com.wisla.app.ui.feed.FeedScreen
 import com.wisla.app.ui.profile.ProfileScreen
 import com.wisla.app.ui.rooms.RoomScreen
 import com.wisla.app.ui.rooms.RoomsListScreen
@@ -67,6 +69,7 @@ fun WislaRoot() {
     val sessionVm: SessionViewModel = viewModel(factory = factory { SessionViewModel(AppGraph.api, AppGraph.session) })
     val me = sessionVm.me
 
+    WislaBackground {
     when {
         sessionVm.booting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -92,6 +95,7 @@ fun WislaRoot() {
                 MainTabs(sessionVm, me)
             }
         }
+    }
     }
 }
 
@@ -127,9 +131,10 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         bottomBar = {
             if (openConversationId == null) {
-                NavigationBar {
+                NavigationBar(containerColor = com.wisla.app.ui.theme.NavBar) {
                     Tab.entries.forEach { entry ->
                         NavigationBarItem(
                             selected = tab == entry,
@@ -155,7 +160,7 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
                     openPeerName = null
                 }
                 tab == Tab.Games -> GamesScreen(myName = me.user.name.ifBlank { "لاعب" })
-                tab == Tab.Posts -> PostsPlaceholder()
+                tab == Tab.Posts -> FeedScreen(myName = me.user.name.ifBlank { "لاعب" }, myId = me.user.id)
                 tab == Tab.Party -> RoomsListScreen(roomsVm) { inRoom = true }
                 tab == Tab.Chats -> ChatsListScreen(chatVm) { conversation ->
                     openPeerName = conversation.peerName

@@ -517,7 +517,7 @@ route('POST', '/api/reports/underage', async (req, env) => {
 route('POST', '/api/reports', async (req, env) => {
   const me = await currentUser(req, env);
   const body = await readJson(req);
-  const targetType = body.targetType === 'user' || body.targetType === 'message' ? body.targetType : null;
+  const targetType = ['user', 'message', 'post'].includes(body.targetType) ? body.targetType : null;
   if (!targetType) fail(400, 'invalid', 'نوع البلاغ غير صحيح');
   await env.DB.prepare('INSERT INTO reports (id, reporter_id, target_type, target_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(uid(), me.id, targetType, cleanText(body.targetId, 80, 'targetId'), cleanText(body.reason, 40, 'reason'), typeof body.details === 'string' ? cleanText(body.details, 500, 'details') : '', nowIso()).run();
@@ -1021,6 +1021,162 @@ route('POST', '/admin/action', async (req, env) => {
   return html(adminPage(env, key, rows, stats, note, contactRows));
 });
 
+/* ------------------------------------------------------------------- posts */
+const POST_VIS = { everyone: 1, followers: 1, friends: 1 };
+const MAX_POST_MEDIA = 4;
+
+const POST_SELECT = "SELECT p.id, p.author_id, p.body, p.visibility, p.created_at, u.name AS author_name, u.avatar_media_id AS author_avatar,"
+  + " (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS likes,"
+  + " (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id AND c.deleted_at IS NULL) AS comments,"
+  + " (SELECT COUNT(*) FROM post_shares s WHERE s.post_id = p.id) AS shares,"
+  + " EXISTS(SELECT 1 FROM post_likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,"
+  + " EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.followee_id = p.author_id) AS following_author"
+  + " FROM posts p JOIN users u ON u.id = p.author_id WHERE p.deleted_at IS NULL AND u.deleted_at IS NULL";
+
+function postJson(row, media) {
+  return {
+    id: row.id, authorId: row.author_id, authorName: row.author_name,
+    authorAvatar: row.author_avatar ? '/media/' + row.author_avatar : null,
+    body: row.body, visibility: row.visibility, createdAt: row.created_at,
+    likes: row.likes || 0, comments: row.comments || 0, shares: row.shares || 0,
+    liked: !!row.liked, followingAuthor: !!row.following_author,
+    media: (media || []).map(function (m) { return '/media/' + m; }),
+  };
+}
+
+async function postsWithMedia(env, rows) {
+  const out = [];
+  if (!rows.length) return out;
+  const ids = rows.map(function (r) { return r.id; });
+  const marks = ids.map(function () { return '?'; }).join(',');
+  const mediaRows = (await env.DB.prepare('SELECT post_id, media_id FROM post_media WHERE post_id IN (' + marks + ') ORDER BY position').bind(...ids).all()).results || [];
+  const byPost = {};
+  for (const m of mediaRows) { (byPost[m.post_id] = byPost[m.post_id] || []).push(m.media_id); }
+  for (const r of rows) out.push(postJson(r, byPost[r.id]));
+  return out;
+}
+
+async function loadPost(env, id, meId) {
+  const row = await env.DB.prepare(POST_SELECT + ' AND p.id = ?').bind(meId, meId, id).first();
+  if (!row) return null;
+  const list = await postsWithMedia(env, [row]);
+  return list[0];
+}
+
+route('POST', '/api/posts', async (req, env) => {
+  const me = await currentUser(req, env);
+  const muteRow = await env.DB.prepare('SELECT muted_until FROM mod_state WHERE user_id = ?').bind(me.id).first();
+  if (muteRow && muteRow.muted_until && Date.parse(muteRow.muted_until) > Date.now()) fail(403, 'muted', 'أنت مكتوم من الإشراف مؤقتًا');
+  rateLimit('post:' + me.id, 20, 600000);
+  const body = await readJson(req);
+  const text = typeof body.body === 'string' ? cleanText(body.body, 2000, 'body') : '';
+  const rawMedia = Array.isArray(body.mediaIds) ? body.mediaIds.filter(function (x) { return typeof x === 'string'; }).slice(0, MAX_POST_MEDIA) : [];
+  if (!text && !rawMedia.length) fail(400, 'empty', 'المنشور فاضي');
+  const visibility = POST_VIS[body.visibility] ? body.visibility : 'everyone';
+  const hit = blockedText(text);
+  if (hit) {
+    await flagContent(env, me.id, hit, text);
+    fail(422, 'blocked_content', 'المنشور فيه محتوى ممنوع ومش هيتنشر. البلاغ اتحوّل للإشراف.');
+  }
+  for (const mid of rawMedia) {
+    const owned = await env.DB.prepare('SELECT id FROM media WHERE id = ? AND owner_id = ?').bind(mid, me.id).first();
+    if (!owned) fail(400, 'invalid_media', 'الصورة مش موجودة');
+  }
+  const id = uid();
+  const createdAt = nowIso();
+  await env.DB.prepare('INSERT INTO posts (id, author_id, body, visibility, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(id, me.id, text, visibility, createdAt).run();
+  for (let i = 0; i < rawMedia.length; i++) {
+    await env.DB.prepare('INSERT OR IGNORE INTO post_media (post_id, media_id, position) VALUES (?, ?, ?)').bind(id, rawMedia[i], i).run();
+  }
+  return json({ post: await loadPost(env, id, me.id) }, 201);
+});
+
+route('GET', '/api/feed', async (req, env) => {
+  const me = await currentUser(req, env);
+  const url = new URL(req.url);
+  const following = url.searchParams.get('mode') === 'following' ? 1 : 0;
+  const before = url.searchParams.get('before') || '9999-12-31T23:59:59.999Z';
+  const sql = POST_SELECT
+    + " AND p.created_at < ?"
+    + " AND (? = 0 OR p.author_id = ? OR EXISTS(SELECT 1 FROM follows f0 WHERE f0.follower_id = ? AND f0.followee_id = p.author_id))"
+    + " AND (p.author_id = ? OR p.visibility = 'everyone'"
+    + "   OR (p.visibility = 'followers' AND EXISTS(SELECT 1 FROM follows f1 WHERE f1.follower_id = p.author_id AND f1.followee_id = ?))"
+    + "   OR (p.visibility = 'friends' AND EXISTS(SELECT 1 FROM follows f2 WHERE f2.follower_id = p.author_id AND f2.followee_id = ?)"
+    + "       AND EXISTS(SELECT 1 FROM follows f3 WHERE f3.follower_id = ? AND f3.followee_id = p.author_id)))"
+    + " ORDER BY p.created_at DESC LIMIT 20";
+  const rows = (await env.DB.prepare(sql).bind(me.id, me.id, before, following, me.id, me.id, me.id, me.id, me.id, me.id).all()).results || [];
+  const blocked = new Set(((await env.DB.prepare('SELECT blocked_id FROM blocks WHERE blocker_id = ?').bind(me.id).all()).results || []).map(function (b) { return b.blocked_id; }));
+  const visible = rows.filter(function (r) { return !blocked.has(r.author_id); });
+  return json({ posts: await postsWithMedia(env, visible), next: visible.length ? visible[visible.length - 1].created_at : null });
+});
+
+route('GET', '/api/posts/:id', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const post = await loadPost(env, params.id, me.id);
+  if (!post) fail(404, 'not_found', 'المنشور مش موجود');
+  return json({ post: post });
+});
+
+route('DELETE', '/api/posts/:id', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const row = await env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? AND deleted_at IS NULL').bind(params.id).first();
+  if (!row) fail(404, 'not_found', 'المنشور مش موجود');
+  const role = await roleOf(env, me);
+  const isOwner = row.author_id === me.id;
+  if (!isOwner && (ROLE_RANK[role] || 0) < 1) fail(403, 'forbidden', 'مش منشورك');
+  await env.DB.prepare('UPDATE posts SET deleted_at = ? WHERE id = ?').bind(nowIso(), params.id).run();
+  if (!isOwner) await logMod(env, me, 'delete_post', row.author_id, '', 'اتحذف منشور');
+  return json({ ok: true, deleted: params.id });
+});
+
+route('POST', '/api/posts/:id/like', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  await env.DB.prepare('INSERT OR IGNORE INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').bind(params.id, me.id, nowIso()).run();
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM post_likes WHERE post_id = ?').bind(params.id).first();
+  return json({ liked: true, likes: (n && n.n) || 0 });
+});
+
+route('DELETE', '/api/posts/:id/like', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  await env.DB.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').bind(params.id, me.id).run();
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM post_likes WHERE post_id = ?').bind(params.id).first();
+  return json({ liked: false, likes: (n && n.n) || 0 });
+});
+
+route('GET', '/api/posts/:id/comments', async (req, env, params) => {
+  await currentUser(req, env);
+  const rows = (await env.DB.prepare('SELECT c.id, c.author_id, c.body, c.created_at, u.name AS author_name, u.avatar_media_id AS avatar FROM post_comments c JOIN users u ON u.id = c.author_id WHERE c.post_id = ? AND c.deleted_at IS NULL ORDER BY c.created_at ASC LIMIT 100').bind(params.id).all()).results || [];
+  return json({ comments: rows.map(function (c) { return { id: c.id, authorId: c.author_id, authorName: c.author_name, avatar: c.avatar ? '/media/' + c.avatar : null, body: c.body, createdAt: c.created_at }; }) });
+});
+
+route('POST', '/api/posts/:id/comments', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const muteRow = await env.DB.prepare('SELECT muted_until FROM mod_state WHERE user_id = ?').bind(me.id).first();
+  if (muteRow && muteRow.muted_until && Date.parse(muteRow.muted_until) > Date.now()) fail(403, 'muted', 'أنت مكتوم من الإشراف مؤقتًا');
+  rateLimit('comment:' + me.id, 60, 600000);
+  const body = await readJson(req);
+  const text = cleanText(body.body, 500, 'body');
+  if (!text) fail(400, 'empty', 'التعليق فاضي');
+  const hit = blockedText(text);
+  if (hit) { await flagContent(env, me.id, hit, text); fail(422, 'blocked_content', 'التعليق فيه محتوى ممنوع.'); }
+  const exists = await env.DB.prepare('SELECT id FROM posts WHERE id = ? AND deleted_at IS NULL').bind(params.id).first();
+  if (!exists) fail(404, 'not_found', 'المنشور مش موجود');
+  const id = uid();
+  const created = nowIso();
+  await env.DB.prepare('INSERT INTO post_comments (id, post_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, params.id, me.id, text, created).run();
+  return json({ comment: { id: id, authorId: me.id, authorName: me.name, avatar: me.avatar_media_id ? '/media/' + me.avatar_media_id : null, body: text, createdAt: created } }, 201);
+});
+
+route('POST', '/api/posts/:id/share', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  const post = await env.DB.prepare('SELECT id FROM posts WHERE id = ? AND deleted_at IS NULL').bind(params.id).first();
+  if (!post) fail(404, 'not_found', 'المنشور مش موجود');
+  await env.DB.prepare('INSERT INTO post_shares (id, post_id, user_id, created_at) VALUES (?, ?, ?, ?)').bind(uid(), params.id, me.id, nowIso()).run();
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM post_shares WHERE post_id = ?').bind(params.id).first();
+  return json({ shared: true, shares: (n && n.n) || 0 });
+});
+
 /* ------------------------------------------------------------------- admin */
 const ROLE_RANK = { user: 0, moderator: 1, admin: 2 };
 const ROLE_AR = { user: 'مستخدم', moderator: 'مشرف', admin: 'أدمن' };
@@ -1169,6 +1325,13 @@ route('POST', '/api/admin/moderate', async (req, env) => {
     note = 'طرد من الغرف — اتصالات مقفولة: ' + res.kicked;
   } else if (action === 'warn') {
     note = 'إنذار' + (reason ? ': ' + reason : '');
+  } else if (action === 'delete_post') {
+    const postId = cleanText(body.postId, 80, 'postId');
+    const post = await env.DB.prepare('SELECT id, author_id, body FROM posts WHERE id = ? AND deleted_at IS NULL').bind(postId).first();
+    if (!post) fail(404, 'not_found', 'المنشور مش موجود');
+    await env.DB.prepare('UPDATE posts SET deleted_at = ? WHERE id = ?').bind(nowIso(), postId).run();
+    await logMod(env, gate.me, 'delete_post', post.author_id, '', 'اتحذف منشور: ' + String(post.body || '').slice(0, 80));
+    return json({ ok: true, action: action, deleted: postId });
   } else if (action === 'delete_message') {
     const messageId = cleanText(body.messageId, 80, 'messageId');
     const msg = await env.DB.prepare('SELECT id, sender_id, body FROM messages WHERE id = ?').bind(messageId).first();

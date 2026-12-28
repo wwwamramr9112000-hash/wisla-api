@@ -11,12 +11,23 @@ import androidx.compose.ui.unit.sp
 
 val Teal = Color(0xFF2ED3B7)
 val TealDark = Color(0xFF0F8A78)
-val Background = Color(0xFF0B0F14)
-val Surface = Color(0xFF141A22)
-val SurfaceHigh = Color(0xFF1C2430)
-val TextMain = Color(0xFFE8EAED)
-val TextMuted = Color(0xFF9AA4B2)
-val Danger = Color(0xFFE5484D)
+
+/** خلفية التطبيق بقت تدرج واحد في الجذر — فده شفاف عشان التدرج يبان. */
+val Background = Color.Transparent
+
+val BgTop = Color(0xFF0A1024)
+val BgMid = Color(0xFF1A1546)
+val BgBottom = Color(0xFF0A2B2E)
+val GlowBlue = Color(0x335B8CFF)
+val GlowTeal = Color(0x222ED3B7)
+
+val Surface = Color(0xFF141C33)
+val SurfaceHigh = Color(0xFF1E2842)
+val Border = Color(0x14FFFFFF)
+val NavBar = Color(0xF20E1730)
+val TextMain = Color(0xFFF2F5FF)
+val TextMuted = Color(0xFFA3AFC9)
+val Danger = Color(0xFFFF6B6B)
 
 private val WislaColors = darkColorScheme(
     primary = Teal,
