@@ -159,6 +159,12 @@ async function currentUser(req, env) {
   if (!row) fail(401, 'unauthorized', 'الحساب مش موجود');
   if (row.blocked_admin) fail(403, 'banned', 'الحساب موقوف من الإشراف');
   try {
+    if (!row.last_seen || Date.now() - Date.parse(row.last_seen) > 300000) {
+      await env.DB.prepare('UPDATE users SET last_seen = ? WHERE id = ?').bind(nowIso(), row.id).run();
+      row.last_seen = nowIso();
+    }
+  } catch (e) {}
+  try {
     const st = await env.DB.prepare('SELECT banned_until FROM mod_state WHERE user_id = ?').bind(row.id).first();
     if (st && st.banned_until && Date.parse(st.banned_until) > Date.now()) fail(403, 'banned', 'الحساب موقوف مؤقتًا');
   } catch (e) {}
@@ -375,6 +381,12 @@ route('PATCH', '/api/me', async (req, env) => {
   const vals = [];
   if (body.name !== undefined) { const n = cleanText(body.name, 40, 'name'); if (n.length < 2) fail(400, 'invalid_name', 'الاسم قصير أوي'); sets.push('name = ?'); vals.push(n); }
   if (body.bio !== undefined) { sets.push('bio = ?'); vals.push(cleanText(body.bio, 280, 'bio')); }
+  if (body.gender !== undefined) {
+    const g = String(body.gender || '');
+    if (g !== '' && g !== 'male' && g !== 'female') fail(400, 'invalid', 'الجنس غير صحيح');
+    sets.push('gender = ?'); vals.push(g);
+  }
+  if (body.country !== undefined) { sets.push('country = ?'); vals.push(cleanText(body.country, 40, 'country')); }
   if (body.language !== undefined) { if (body.language !== 'ar' && body.language !== 'en') fail(400, 'invalid', 'اللغة غير مدعومة'); sets.push('language = ?'); vals.push(body.language); }
   if (body.avatarMediaId !== undefined) {
     if (body.avatarMediaId === null) { sets.push('avatar_media_id = ?'); vals.push(null); }
@@ -1019,6 +1031,91 @@ route('POST', '/admin/action', async (req, env) => {
   }
   const { rows, stats, contactRows } = await adminData(env);
   return html(adminPage(env, key, rows, stats, note, contactRows));
+});
+
+/* ----------------------------------------------------------------- discover */
+function discoverJson(row, photos, interests, online) {
+  return {
+    id: row.id, name: row.name, bio: row.bio || '',
+    age: row.birth_year ? (new Date().getFullYear() - row.birth_year) : null,
+    avatar: row.avatar_media_id ? '/media/' + row.avatar_media_id : null,
+    photos: (photos || []).map(function (m) { return '/media/' + m; }),
+    interests: interests || [],
+    gender: row.gender || '', country: row.country || '',
+    online: !!online, following: !!row.following,
+  };
+}
+
+route('GET', '/api/discover', async (req, env) => {
+  const me = await currentUser(req, env);
+  const url = new URL(req.url);
+  const mode = url.searchParams.get('mode') === 'online' ? 'online' : 'recommend';
+  const genderParam = url.searchParams.get('gender') || '';
+  const gender = (genderParam === 'male' || genderParam === 'female') ? genderParam : '';
+  const country = (url.searchParams.get('country') || '').trim().toLowerCase().slice(0, 40);
+  const interest = (url.searchParams.get('interest') || '').trim().slice(0, 40);
+  const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+
+  let sql = "SELECT u.id, u.name, u.bio, u.birth_year, u.avatar_media_id, u.gender, u.country, u.last_seen,"
+    + " (SELECT COUNT(*) FROM follows f WHERE f.follower_id = ? AND f.followee_id = u.id) AS following"
+    + " FROM users u WHERE u.deleted_at IS NULL AND u.id <> ?"
+    + " AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))";
+  const binds = [me.id, me.id, me.id, me.id];
+  if (gender) { sql += ' AND u.gender = ?'; binds.push(gender); }
+  if (country) { sql += ' AND lower(u.country) = ?'; binds.push(country); }
+  if (interest) { sql += ' AND EXISTS(SELECT 1 FROM interests i WHERE i.user_id = u.id AND i.interest = ?)'; binds.push(interest); }
+  if (mode === 'online') {
+    sql += ' AND u.last_seen IS NOT NULL AND u.last_seen > ? ORDER BY u.last_seen DESC LIMIT ?';
+    binds.push(new Date(Date.now() - 15 * 60000).toISOString());
+  } else {
+    sql += ' ORDER BY u.created_at DESC LIMIT ?';
+  }
+  binds.push(limit);
+  const rows = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+  if (!rows.length) return json({ mode: mode, users: [] });
+
+  const ids = rows.map(function (r) { return r.id; });
+  const marks = ids.map(function () { return '?'; }).join(',');
+  const iRows = (await env.DB.prepare('SELECT user_id, interest FROM interests WHERE user_id IN (' + marks + ')').bind(...ids).all()).results || [];
+  const pRows = (await env.DB.prepare('SELECT user_id, media_id FROM user_photos WHERE user_id IN (' + marks + ') ORDER BY position').bind(...ids).all()).results || [];
+  const iMap = {}, pMap = {};
+  for (const r of iRows) { (iMap[r.user_id] = iMap[r.user_id] || []).push(r.interest); }
+  for (const r of pRows) { (pMap[r.user_id] = pMap[r.user_id] || []).push(r.media_id); }
+  const mine = new Set(((await env.DB.prepare('SELECT interest FROM interests WHERE user_id = ?').bind(me.id).all()).results || []).map(function (r) { return r.interest; }));
+  const onlineCut = Date.now() - 15 * 60000;
+  const out = rows.map(function (r) {
+    return { row: r, inter: iMap[r.id] || [], photos: pMap[r.id] || [], online: !!(r.last_seen && Date.parse(r.last_seen) > onlineCut) };
+  });
+  if (mode === 'recommend') {
+    out.sort(function (a, b) {
+      const sa = a.inter.filter(function (x) { return mine.has(x); }).length;
+      const sb = b.inter.filter(function (x) { return mine.has(x); }).length;
+      if (sb !== sa) return sb - sa;
+      return a.online === b.online ? 0 : (a.online ? -1 : 1);
+    });
+  }
+  return json({ mode: mode, users: out.map(function (o) { return discoverJson(o.row, o.photos, o.inter, o.online); }) });
+});
+
+route('POST', '/api/me/photos', async (req, env) => {
+  const me = await currentUser(req, env);
+  const body = await readJson(req);
+  const mediaId = cleanText(body.mediaId, 80, 'mediaId');
+  const media = await env.DB.prepare('SELECT id FROM media WHERE id = ? AND owner_id = ?').bind(mediaId, me.id).first();
+  if (!media) fail(400, 'invalid_media', 'الصورة مش موجودة');
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM user_photos WHERE user_id = ?').bind(me.id).first();
+  const count = (n && n.n) || 0;
+  if (count >= 3) fail(400, 'too_many', 'أقصى ٣ صور');
+  await env.DB.prepare('INSERT OR IGNORE INTO user_photos (user_id, media_id, position) VALUES (?, ?, ?)').bind(me.id, mediaId, count).run();
+  const rows = (await env.DB.prepare('SELECT media_id FROM user_photos WHERE user_id = ? ORDER BY position').bind(me.id).all()).results || [];
+  return json({ photos: rows.map(function (r) { return '/media/' + r.media_id; }) }, 201);
+});
+
+route('DELETE', '/api/me/photos/:id', async (req, env, params) => {
+  const me = await currentUser(req, env);
+  await env.DB.prepare('DELETE FROM user_photos WHERE user_id = ? AND media_id = ?').bind(me.id, params.id).run();
+  const rows = (await env.DB.prepare('SELECT media_id FROM user_photos WHERE user_id = ? ORDER BY position').bind(me.id).all()).results || [];
+  return json({ photos: rows.map(function (r) { return '/media/' + r.media_id; }) });
 });
 
 /* ------------------------------------------------------------------- posts */

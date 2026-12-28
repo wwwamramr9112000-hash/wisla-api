@@ -43,6 +43,7 @@ import com.wisla.app.ui.call.IncomingCallScreen
 import com.wisla.app.ui.chat.ChatThreadScreen
 import com.wisla.app.ui.chat.ChatsListScreen
 import com.wisla.app.ui.discover.DiscoverScreen
+import com.wisla.app.ui.discover.PeopleScreen
 import com.wisla.app.ui.feed.FeedScreen
 import com.wisla.app.ui.profile.ProfileScreen
 import com.wisla.app.ui.rooms.RoomScreen
@@ -101,6 +102,7 @@ fun WislaRoot() {
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     Games("ألعاب", Icons.Filled.SportsEsports),
+    Discover("اكتشاف", Icons.Filled.Explore),
     Party("حفلة", Icons.Filled.Mic),
     Posts("المنشورات", Icons.Filled.Public),
     Chats("رسائل", Icons.Filled.Chat),
@@ -160,6 +162,11 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
                     openPeerName = null
                 }
                 tab == Tab.Games -> GamesScreen(myName = me.user.name.ifBlank { "لاعب" })
+                tab == Tab.Discover -> PeopleScreen(onOpenChat = { convId, peerName, peerId ->
+                    openPeerName = peerName
+                    openPeerId = peerId
+                    openConversationId = convId
+                })
                 tab == Tab.Posts -> FeedScreen(myName = me.user.name.ifBlank { "لاعب" }, myId = me.user.id)
                 tab == Tab.Party -> RoomsListScreen(roomsVm) { inRoom = true }
                 tab == Tab.Chats -> ChatsListScreen(chatVm) { conversation ->

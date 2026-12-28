@@ -46,6 +46,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.wisla.app.ui.theme.SurfaceHigh
+import com.wisla.app.ui.theme.Teal
 
 @Composable
 fun ProfileScreen(vm: SessionViewModel, me: Me) {
@@ -58,11 +69,21 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
     var followersOnly by remember(me.user.id) { mutableStateOf(me.privacy.allowMessagesFrom == "followers") }
     var confirmDelete by remember { mutableStateOf(false) }
     var pushOn by remember { mutableStateOf(AppGraph.session.pushEnabled) }
+    var gender by remember(me.user.id) { mutableStateOf("") }
+    var country by remember(me.user.id) { mutableStateOf("") }
+    var myPhotos by remember(me.user.id) { mutableStateOf(listOf<String>()) }
     var adminOpen by remember { mutableStateOf(false) }
     var adminRole by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         adminRole = runCatching { AppGraph.api.adminMe().optString("role") }.getOrDefault("")
+        runCatching {
+            val j = AppGraph.api.rawMe()
+            gender = j.optString("gender")
+            country = j.optString("country")
+            val arr = j.optJSONArray("photos")
+            if (arr != null) myPhotos = (0 until arr.length()).map { arr.optString(it) }
+        }
     }
 
     if (adminOpen) {
@@ -78,6 +99,22 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
                 }
                 val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
                 if (bytes != null) vm.uploadAvatar(bytes, mime)
+            }
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                if (bytes != null) {
+                    runCatching {
+                        val mediaId = AppGraph.api.uploadMedia(bytes, mime)
+                        val arr = AppGraph.api.addMyPhoto(mediaId)
+                        myPhotos = (0 until arr.length()).map { arr.optString(it) }
+                    }
+                }
             }
         }
     }
@@ -113,6 +150,51 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
             modifier = Modifier.fillMaxWidth()
         )
 
+        Text("للظهور في الاكتشاف", style = MaterialTheme.typography.titleMedium, color = TextMain)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("" to "بدون", "male" to "شاب", "female" to "بنت").forEach { (v, label) ->
+                OutlinedButton(
+                    onClick = { gender = v },
+                    modifier = Modifier.weight(1f)
+                ) { Text(label, color = if (gender == v) Teal else TextMain, fontSize = 12.sp) }
+            }
+        }
+        OutlinedTextField(
+            value = country, onValueChange = { country = it.take(3).uppercase() },
+            label = { Text("كود البلد (EG, SA, AE…)") }, singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text("صورك (لحد ٣)", style = MaterialTheme.typography.titleMedium, color = TextMain)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            myPhotos.forEach { path ->
+                Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).background(SurfaceHigh).clickable {
+                    scope.launch {
+                        runCatching {
+                            val arr = AppGraph.api.removeMyPhoto(path.removePrefix("/media/"))
+                            myPhotos = (0 until arr.length()).map { arr.optString(it) }
+                        }
+                    }
+                }) {
+                    val url = AppGraph.api.absolute(path)
+                    if (url != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current).data(url)
+                                .addHeader("Authorization", "Bearer " + AppGraph.session.token.orEmpty())
+                                .build(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+            if (myPhotos.size < 3) {
+                OutlinedButton(onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                    Text("+ صورة", color = Teal, fontSize = 12.5.sp)
+                }
+            }
+        }
+
         Text("الخصوصية", style = MaterialTheme.typography.titleMedium, color = TextMain)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("إظهار اهتماماتي للناس", color = TextMain, fontSize = 14.sp)
@@ -138,6 +220,8 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
             val patch = JSONObject()
                 .put("name", name.trim())
                 .put("bio", bio.trim())
+                .put("gender", gender)
+                .put("country", country.trim())
                 .put("interests", org.json.JSONArray(list))
                 .put(
                     "privacy",
