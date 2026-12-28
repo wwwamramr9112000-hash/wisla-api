@@ -69,6 +69,10 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
     var followersOnly by remember(me.user.id) { mutableStateOf(me.privacy.allowMessagesFrom == "followers") }
     var confirmDelete by remember { mutableStateOf(false) }
     var pushOn by remember { mutableStateOf(AppGraph.session.pushEnabled) }
+    var notifyMessages by remember { mutableStateOf(true) }
+    var notifyFollows by remember { mutableStateOf(true) }
+    var notifyPosts by remember { mutableStateOf(true) }
+    var notifyRooms by remember { mutableStateOf(true) }
     var gender by remember(me.user.id) { mutableStateOf("") }
     var country by remember(me.user.id) { mutableStateOf("") }
     var myPhotos by remember(me.user.id) { mutableStateOf(listOf<String>()) }
@@ -210,6 +214,22 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
 
         Text("الإشعارات", style = MaterialTheme.typography.titleMedium, color = TextMain)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("رسايل جديدة", color = TextMain, fontSize = 14.sp)
+            Switch(checked = notifyMessages, onCheckedChange = { notifyMessages = it })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("متابعين جدد", color = TextMain, fontSize = 14.sp)
+            Switch(checked = notifyFollows, onCheckedChange = { notifyFollows = it })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("تفاعل على منشوراتي", color = TextMain, fontSize = 14.sp)
+            Switch(checked = notifyPosts, onCheckedChange = { notifyPosts = it })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("دعوات الغرف", color = TextMain, fontSize = 14.sp)
+            Switch(checked = notifyRooms, onCheckedChange = { notifyRooms = it })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("إشعارات الرسايل والمتابعين والمكالمات", color = TextMain, fontSize = 14.sp)
             Switch(checked = pushOn, onCheckedChange = { on ->
                 pushOn = on
@@ -225,6 +245,14 @@ fun ProfileScreen(vm: SessionViewModel, me: Me) {
                 .put("bio", bio.trim())
                 .put("gender", gender)
                 .put("country", country.trim())
+                .put(
+                    "notify",
+                    JSONObject()
+                        .put("messages", notifyMessages)
+                        .put("follows", notifyFollows)
+                        .put("posts", notifyPosts)
+                        .put("rooms", notifyRooms)
+                )
                 .put("interests", org.json.JSONArray(list))
                 .put(
                     "privacy",

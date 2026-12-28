@@ -68,14 +68,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun ChatsListScreen(vm: ChatViewModel, onOpen: (Conversation) -> Unit) {
+fun ChatsListScreen(vm: ChatViewModel, onOpen: (Conversation) -> Unit, onOpenNotifications: () -> Unit = {}) {
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            "المحادثات",
-            style = MaterialTheme.typography.titleLarge,
-            color = TextMain,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "المحادثات",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextMain,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onOpenNotifications) { Text("🔔", fontSize = 18.sp) }
+        }
         ErrorBanner(vm.error)
         when {
             vm.loading && vm.conversations.isEmpty() -> LoadingBox()

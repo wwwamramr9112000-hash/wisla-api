@@ -45,6 +45,7 @@ import com.wisla.app.ui.chat.ChatsListScreen
 import com.wisla.app.ui.discover.DiscoverScreen
 import com.wisla.app.ui.discover.PeopleScreen
 import com.wisla.app.ui.feed.FeedScreen
+import com.wisla.app.ui.notifications.NotificationsScreen
 import com.wisla.app.ui.profile.ProfileScreen
 import com.wisla.app.ui.rooms.RoomScreen
 import com.wisla.app.ui.rooms.RoomsListScreen
@@ -121,6 +122,7 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
     val callVm: CallViewModel = viewModel(factory = factory { CallViewModel(AppGraph.api) })
     val roomsVm: RoomsViewModel = viewModel(factory = factory { RoomsViewModel(RoomsApi(), me.user.id, me.user.name.ifBlank { "زائر" }) })
     var inRoom by remember { mutableStateOf(false) }
+    var showNotifs by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         callVm.startWatching()
@@ -169,11 +171,16 @@ private fun MainTabs(sessionVm: SessionViewModel, me: Me) {
                 })
                 tab == Tab.Posts -> FeedScreen(myName = me.user.name.ifBlank { "لاعب" }, myId = me.user.id)
                 tab == Tab.Party -> RoomsListScreen(roomsVm) { inRoom = true }
-                tab == Tab.Chats -> ChatsListScreen(chatVm) { conversation ->
-                    openPeerName = conversation.peerName
-                    openPeerId = conversation.peerId
-                    openConversationId = conversation.id
-                }
+                showNotifs -> NotificationsScreen(onBack = { showNotifs = false })
+                tab == Tab.Chats -> ChatsListScreen(
+                    vm = chatVm,
+                    onOpen = { conversation ->
+                        openPeerName = conversation.peerName
+                        openPeerId = conversation.peerId
+                        openConversationId = conversation.id
+                    },
+                    onOpenNotifications = { showNotifs = true }
+                )
                 else -> ProfileScreen(sessionVm, me)
             }
         }

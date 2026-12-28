@@ -389,6 +389,12 @@ route('PATCH', '/api/me', async (req, env) => {
     sets.push('gender = ?'); vals.push(g);
   }
   if (body.country !== undefined) { sets.push('country = ?'); vals.push(cleanText(body.country, 40, 'country')); }
+  if (body.notify && typeof body.notify === 'object') {
+    const map = { messages: 'notify_messages', follows: 'notify_follows', posts: 'notify_posts', rooms: 'notify_rooms' };
+    for (const k of Object.keys(map)) {
+      if (body.notify[k] !== undefined) { sets.push(map[k] + ' = ?'); vals.push(body.notify[k] ? 1 : 0); }
+    }
+  }
   if (body.language !== undefined) { if (body.language !== 'ar' && body.language !== 'en') fail(400, 'invalid', 'اللغة غير مدعومة'); sets.push('language = ?'); vals.push(body.language); }
   if (body.avatarMediaId !== undefined) {
     if (body.avatarMediaId === null) { sets.push('avatar_media_id = ?'); vals.push(null); }
@@ -458,6 +464,7 @@ route('POST', '/api/users/:id/follow', async (req, env, params, ctx) => {
   if (!target) fail(404, 'not_found', 'المستخدم مش موجود');
   await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)').bind(me.id, params.id, nowIso()).run();
   ctx.waitUntil(sendPush(env, [params.id], { title: 'وصلة', body: me.name + ' بدأ يتابعك', data: { type: 'follow', userId: me.id } }));
+  await notify(env, params.id, 'follow', me.name, 'بدأ يتابعك', me.id, 'user', me.id);
   return json({ following: true });
 });
 
@@ -639,6 +646,10 @@ route('POST', '/api/conversations/:id/messages', async (req, env, params, ctx) =
   }
   const id = uid();
   const createdAt = nowIso();
+  try {
+    const peers = (await env.DB.prepare('SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id <> ?').bind(params.id, me.id).all()).results || [];
+    for (const p of peers) await notify(env, p.user_id, 'message', me.name, text || 'بعتنلك صورة', me.id, 'conversation', params.id);
+  } catch (e) {}
   await env.DB.batch([
     env.DB.prepare('INSERT INTO messages (id, conversation_id, sender_id, body, media_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, params.id, me.id, text, mediaId, createdAt),
     env.DB.prepare('UPDATE conversations SET last_message_at = ? WHERE id = ?').bind(createdAt, params.id),
@@ -1035,6 +1046,58 @@ route('POST', '/admin/action', async (req, env) => {
   return html(adminPage(env, key, rows, stats, note, contactRows));
 });
 
+/* ------------------------------------------------------------- notifications */
+const NOTIFY_COL = { message: 'notify_messages', follow: 'notify_follows', like: 'notify_posts', comment: 'notify_posts', invite: 'notify_rooms', room: 'notify_rooms' };
+
+async function notify(env, userId, kind, title, body, actorId, refType, refId) {
+  try {
+    if (!userId || userId === actorId) return;
+    const col = NOTIFY_COL[kind] || 'notify_messages';
+    const u = await env.DB.prepare('SELECT ' + col + ' AS pref FROM users WHERE id = ?').bind(userId).first();
+    if (u && u.pref === 0) return;
+    await env.DB.prepare('INSERT INTO notifications (id, owner, kind, body, from_owner, created_at, title, ref_type, ref_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(uid(), userId, kind, String(body || '').slice(0, 200), actorId || '', nowIso(), String(title || '').slice(0, 120), refType || '', refId || '').run();
+  } catch (e) {}
+}
+
+route('GET', '/api/notifications', async (req, env) => {
+  const me = await currentUser(req, env);
+  const url = new URL(req.url);
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
+  const rows = (await env.DB.prepare('SELECT id, owner, kind, title, body, from_owner, ref_type, ref_id, created_at, read_at FROM notifications WHERE owner = ? ORDER BY created_at DESC LIMIT ?').bind(me.id, limit).all()).results || [];
+  const ids = Array.from(new Set(rows.map(function (r) { return r.from_owner; }).filter(Boolean)));
+  const people = {};
+  if (ids.length) {
+    const marks = ids.map(function () { return '?'; }).join(',');
+    const users = (await env.DB.prepare('SELECT id, name, avatar_media_id FROM users WHERE id IN (' + marks + ')').bind(...ids).all()).results || [];
+    for (const u of users) people[u.id] = { name: u.name, avatar: u.avatar_media_id ? '/media/' + u.avatar_media_id : null };
+  }
+  const unread = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications WHERE owner = ? AND read_at IS NULL').bind(me.id).first();
+  return json({
+    unread: (unread && unread.n) || 0,
+    notifications: rows.map(function (r) {
+      const p = people[r.from_owner] || {};
+      return {
+        id: r.id, kind: r.kind, title: r.title, body: r.body,
+        actorName: p.name || '', actorAvatar: p.avatar || null,
+        refType: r.ref_type, refId: r.ref_id, createdAt: r.created_at, read: !!r.read_at,
+      };
+    }),
+  });
+});
+
+route('POST', '/api/notifications/read', async (req, env) => {
+  const me = await currentUser(req, env);
+  const body = await readJson(req).catch(function () { return {}; });
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (id) {
+    await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND owner = ?').bind(nowIso(), id, me.id).run();
+  } else {
+    await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE owner = ? AND read_at IS NULL').bind(nowIso(), me.id).run();
+  }
+  return json({ ok: true });
+});
+
 /* ----------------------------------------------------------------- discover */
 function discoverJson(row, photos, interests, online) {
   return {
@@ -1269,6 +1332,10 @@ route('DELETE', '/api/posts/:id', async (req, env, params) => {
 
 route('POST', '/api/posts/:id/like', async (req, env, params) => {
   const me = await currentUser(req, env);
+  try {
+    const p = await env.DB.prepare('SELECT author_id FROM posts WHERE id = ?').bind(params.id).first();
+    if (p) await notify(env, p.author_id, 'like', me.name, 'عمل لايك على منشورك', me.id, 'post', params.id);
+  } catch (e) {}
   await env.DB.prepare('INSERT OR IGNORE INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').bind(params.id, me.id, nowIso()).run();
   const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM post_likes WHERE post_id = ?').bind(params.id).first();
   return json({ liked: true, likes: (n && n.n) || 0 });
@@ -1301,6 +1368,10 @@ route('POST', '/api/posts/:id/comments', async (req, env, params) => {
   if (!exists) fail(404, 'not_found', 'المنشور مش موجود');
   const id = uid();
   const created = nowIso();
+  try {
+    const p = await env.DB.prepare('SELECT author_id FROM posts WHERE id = ?').bind(params.id).first();
+    if (p) await notify(env, p.author_id, 'comment', me.name, text, me.id, 'post', params.id);
+  } catch (e) {}
   await env.DB.prepare('INSERT INTO post_comments (id, post_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, params.id, me.id, text, created).run();
   return json({ comment: { id: id, authorId: me.id, authorName: me.name, avatar: me.avatar_media_id ? '/media/' + me.avatar_media_id : null, body: text, createdAt: created } }, 201);
 });
