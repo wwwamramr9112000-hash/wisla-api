@@ -371,9 +371,33 @@ route('POST', '/api/me/consent', async (req, env) => {
   return json({ consentAccepted: true, acceptedAt: now });
 });
 
+const VIP_TIERS_API = [0, 50, 200, 800, 3000];
+function vipLevelOf(spent) {
+  let lvl = 0;
+  for (let i = 0; i < VIP_TIERS_API.length; i++) if (spent >= VIP_TIERS_API[i]) lvl = i;
+  return lvl;
+}
+
 route('GET', '/api/me', async (req, env) => {
   const me = await currentUser(req, env);
-  return json({ user: await publicUser(env, me, me.id, await interestsFor(env, [me.id])), privacy: { showInterests: !!me.show_interests, allowMessagesFrom: me.allow_messages_from }, email: me.email, consentAccepted: !!me.terms_accepted_at });
+  let spent = 0, coins = 0;
+  try {
+    const row = await env.DB.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM coin_ledger WHERE from_owner = ?').bind(me.id).first();
+    spent = (row && row.s) || 0;
+    const w = await env.DB.prepare('SELECT coins FROM room_wallets WHERE owner = ?').bind(me.id).first();
+    coins = (w && w.coins) || 0;
+  } catch (e) {}
+  const displayId = 1000000 + (parseInt(String(me.id).replace(/-/g, '').slice(0, 6), 16) % 8999999);
+  return json({
+    user: await publicUser(env, me, me.id, await interestsFor(env, [me.id])),
+    privacy: { showInterests: !!me.show_interests, allowMessagesFrom: me.allow_messages_from },
+    email: me.email,
+    consentAccepted: !!me.terms_accepted_at,
+    displayId: displayId,
+    vip: vipLevelOf(spent),
+    spent: spent,
+    coins: coins,
+  });
 });
 
 route('PATCH', '/api/me', async (req, env) => {
